@@ -17,6 +17,15 @@ Do **not** modify any built-in Antigravity files. Always stay inside native `swa
 
 ---
 
+## Plan Mode (Two-Phase Orchestrator) Compatibility
+
+When running inside a read-only Plan Mode turn (for example, two-phase Orchestrator models where write tools require `exit_plan_mode`):
+1. Complete **Step 0** (load `podo-config.json` active role models and record `BASE_SHA` if inside a git repository) and **Step 1** (design strictly disjoint file-ownership DAG phases) inside Plan Mode.
+2. Put explicit `podo-swarm` execution instructions (`dag init`, `swarm(action="add")` for parallel `builder` workers, Tier-1 `podo-guard.py` per task, and phase-boundary `interrogator` verification) directly inside the `exit_plan_mode` plan so the execution turn spawns real swarm workers instead of collapsing into sequential single-agent edits.
+3. Never display the `🐝 **[Podo Autopilot · Swarm]**` banner unless at least one swarm worker was actually spawned (`swarm(action="add")`) or coordinated (`post_message` / `swarm_wait`) during the turn.
+
+---
+
 ## Step 0: Resolve `podo-guard.py` Portably & Load Active Role Models
 
 Locate `podo-guard.py` portably (never hardcode a single install path) and read the effective configuration (bundled `podo-config.json` defaults merged with persistent user overrides in `$PLUGIN_DATA/podo-config.json` or `~/.config/podo-stuff/podo-config.json`):

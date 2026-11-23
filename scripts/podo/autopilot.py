@@ -487,13 +487,24 @@ def call_decisions_api(
     return decision
 
 
-def wrap_autopilot_system_message(directive: str, banner: str, show_banner: bool) -> dict[str, Any]:
+def wrap_autopilot_system_message(
+    directive: str,
+    banner: str,
+    show_banner: bool,
+    *,
+    banner_condition: str = "",
+) -> dict[str, Any]:
     """Build a PreInvocation injectSteps payload without metadata fields that break protojson parsing."""
-    final_directive = (
-        f'{directive} Start your response with this exact one-line banner on line 1, followed by a blank line: "{banner}"'
-        if show_banner and banner
-        else directive
-    )
+    if show_banner and banner:
+        if banner_condition:
+            final_directive = f'{directive} {banner_condition}: "{banner}"'
+        else:
+            final_directive = (
+                f'{directive} Start your response with this exact one-line banner on line 1, '
+                f'followed by a blank line: "{banner}"'
+            )
+    else:
+        final_directive = directive
     return {"injectSteps": [{"systemMessage": {"systemMessage": final_directive}}]}
 
 
@@ -575,13 +586,34 @@ def evaluate_autopilot_decision_detailed(
                 else ""
             )
             swarm_skill_path = plugin_root / "skills" / "podo-swarm" / "SKILL.md"
+            plan_mode_directive = (
+                " If Plan Mode (two-phase Orchestrator) is active, do NOT collapse into single-agent sequential edits: "
+                f"read {swarm_skill_path}, design disjoint parallel DAG phases and role models from podo-config.json during planning, "
+                'and explicitly instruct the execution turn inside `exit_plan_mode` to run the `podo-swarm` workflow '
+                '(spawning parallel `builder` workers via `swarm(action="add")`, Tier-1 `podo-guard.py`, and phase-boundary `interrogator` review).'
+            )
             banner = f"🐝 **[Podo Autopilot · Swarm]** 대규모 구현 작업으로 판단되어 `podo-swarm` 파이프라인으로 자동 실행합니다. *(신뢰도 {conf_pct}{arena_note})*"
             directive = (
                 f"[Podo Autopilot Router] gemini-decision-1 classified this request as SWARM (confidence={conf_pct}). "
                 f"Do NOT ask the user to type /podo-swarm; immediately read {swarm_skill_path} and execute the phased parallel podo-swarm workflow using the configured role models in podo-config.json."
                 + arena_directive
+                + plan_mode_directive
             )
-            effective_mode = "swarm"
+            swarm_banner_condition = (
+                'ONLY if you actually executed `podo-swarm` in this turn (spawned at least one worker via `swarm(action="add")` '
+                "or coordinated active swarm workers via `post_message`/`swarm_wait`), start your response with this exact one-line banner on line 1, "
+                "followed by a blank line — if you fell back to single-agent execution or stopped before spawning workers, OMIT this banner"
+            )
+            return (
+                "swarm",
+                "confident_mode",
+                wrap_autopilot_system_message(
+                    directive,
+                    banner,
+                    show_banner,
+                    banner_condition=swarm_banner_condition,
+                ),
+            )
         elif mode == "grill":
             banner = f"🔥 **[Podo Autopilot · Grill]** 엄격한 코드·설계 검증 모드로 자동 전환합니다. *(신뢰도 {conf_pct})*"
             directive = (

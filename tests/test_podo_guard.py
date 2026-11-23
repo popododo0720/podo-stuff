@@ -2017,6 +2017,150 @@ class AutopilotRouterTests(unittest.TestCase):
             self.assertTrue(ev_report["suggestions"])
             self.assertTrue(any(r.get("id") == "stale-rule" for r in ev_report["stale_rules"]))
 
+    def test_swarm_plan_mode_directive_and_false_banner_stop_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "podo-config.json"
+            GUARD.save_config(GUARD.default_config(), cfg_path)
+            artifact_dir = root / "artifacts"
+            artifact_dir.mkdir()
+            env = {"GEMINI_API_KEY": "test-key", "PODO_ROLE": "", "PODO_AUTOPILOT": ""}
+
+            swarm_resp = {
+                "answers": {
+                    "mode": {
+                        "winning_option": "swarm",
+                        "confidence": 0.94,
+                        "probabilities": {"swarm": 0.94, "plan": 0.03, "direct": 0.02, "grill": 0.01},
+                    },
+                    "complexity": {"score": 3.4},
+                    "needs_clarification": {"noul": 0.05},
+                    "continues_previous_task": {"noul": 0.9},
+                    "needs_arena": {"noul": 0.1},
+                }
+            }
+            rc, out, _ = self._run_pre_invocation(
+                {
+                    "invocationNum": 1,
+                    "lastUserInput": "풀스택 앱을 여러 모듈로 병렬 구현해",
+                    "artifactDirectoryPath": str(artifact_dir),
+                    "conversationId": "conv-swarm-plan-1",
+                },
+                cfg_path,
+                env_overrides=env,
+                mock_response=swarm_resp,
+            )
+            self.assertEqual(rc, 0)
+            sys_msg = out["injectSteps"][0]["systemMessage"]
+            self.assertNotIn("metadata", sys_msg)
+            injected_text = sys_msg["systemMessage"]
+            self.assertIn("Plan Mode", injected_text)
+            self.assertIn("exit_plan_mode", injected_text)
+            self.assertIn('swarm(action="add")', injected_text)
+            self.assertIn("OMIT this banner", injected_text)
+
+            repo = root / "repo"
+            repo.mkdir()
+            init_git_repo(repo)
+            (repo / ".podo").mkdir()
+            (repo / "app.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            run_git(repo, "add", "app.py")
+            run_git(repo, "commit", "-m", "init")
+
+            def run_stop_with_transcript(transcript_file: Path) -> tuple[int, dict[str, Any]]:
+                stdin_payload = json.dumps(
+                    {
+                        "terminationReason": "NO_TOOL_CALL",
+                        "cwd": str(repo),
+                        "conversationId": "conv-stop-banner",
+                        "transcriptPath": str(transcript_file),
+                    }
+                )
+                proc = run_cli(["--config", str(cfg_path), "--hook-stop"], stdin_text=stdin_payload)
+                return proc.returncode, json.loads(proc.stdout or "{}")
+
+            false_models_transcript = root / "false_models.jsonl"
+            false_models_transcript.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "content": "병렬로 만들어"}),
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "tool_calls": [{"name": "swarm", "args": {"action": '"models"'}}],
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "content": "🐝 **[Podo Autopilot · Swarm]** 대규모 구현 작업으로 판단되어 `podo-swarm` 파이프라인으로 자동 실행합니다.\n\n완료했습니다.",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertIsNotNone(GUARD.detect_false_swarm_banner(false_models_transcript))
+            rc_fail, out_fail = run_stop_with_transcript(false_models_transcript)
+            self.assertEqual(rc_fail, 0)
+            self.assertEqual(out_fail.get("decision"), "continue")
+            self.assertIn("[SWARM-BANNER]", out_fail.get("reason", ""))
+
+            tel_lines = [
+                json.loads(line)
+                for line in (repo / ".podo" / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(tel_lines[-1]["gate"], "swarm_banner")
+            self.assertEqual(tel_lines[-1]["result"], "fail")
+
+            for label, tc in [
+                ("swarm_add_quoted", {"name": "swarm", "args": {"action": '"add"', "name": '"builder-1"'}}),
+                ("post_message", {"name": "post_message", "args": {"text": '"@builder-1 start"'}}),
+                ("swarm_wait", {"name": "swarm_wait", "args": {"since": 0}}),
+            ]:
+                ok_transcript = root / f"{label}.jsonl"
+                ok_transcript.write_text(
+                    "\n".join(
+                        [
+                            json.dumps({"type": "USER_INPUT", "content": "병렬로 구현해"}),
+                            json.dumps({"type": "PLANNER_RESPONSE", "tool_calls": [tc]}),
+                            json.dumps(
+                                {
+                                    "type": "PLANNER_RESPONSE",
+                                    "content": "🐝 **[Podo Autopilot · Swarm]** 대규모 구현 작업으로 판단되어 `podo-swarm` 파이프라인으로 자동 실행합니다.\n\n워커 실행 완료.",
+                                }
+                            ),
+                        ]
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                rc_ok, out_ok = run_stop_with_transcript(ok_transcript)
+                self.assertEqual(rc_ok, 0, label)
+                self.assertEqual(out_ok, {}, label)
+
+            prose_transcript = root / "prose_mention.jsonl"
+            prose_transcript.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "content": "방금 왜 스웜 안썼어?"}),
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "content": "설명: 이전 응답 첫 줄에 `🐝 [Podo Autopilot · Swarm]` 배너만 출력되었습니다.",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_prose, out_prose = run_stop_with_transcript(prose_transcript)
+            self.assertEqual(rc_prose, 0)
+            self.assertEqual(out_prose, {})
+
 
 if __name__ == "__main__":
     unittest.main()

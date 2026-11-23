@@ -1486,6 +1486,8 @@ def classify_violation_gate(violations: list[str]) -> str:
             tags.add("structural")
         elif line.startswith("[VERIFY-SCRIPT]"):
             tags.add("verify_script")
+        elif line.startswith("[SWARM-BANNER]"):
+            tags.add("swarm_banner")
     return ",".join(sorted(tags)) if tags else "check"
 
 
@@ -3556,6 +3558,67 @@ def inspect_turn_transcript(transcript_path: Path, repo: Path) -> tuple[bool, bo
     return saw_file_edit, saw_run_command, edited_files
 
 
+def detect_false_swarm_banner(transcript_path: Path) -> str | None:
+    """Detect a turn whose final response claims Podo Autopilot Swarm without spawning or coordinating workers."""
+    if not transcript_path.is_file():
+        return None
+    try:
+        raw_lines = transcript_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+
+    entries: list[dict[str, Any]] = []
+    for line in raw_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            entries.append(obj)
+
+    last_user_idx = -1
+    for idx, entry in enumerate(entries):
+        if entry.get("type") == "USER_INPUT":
+            last_user_idx = idx
+
+    turn_entries = entries[last_user_idx + 1 :]
+    saw_swarm_execution = False
+    last_content = ""
+
+    for entry in turn_entries:
+        tool_calls = entry.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for tc in tool_calls:
+                if not isinstance(tc, dict):
+                    continue
+                tool_name, raw_args = extract_tool_call_info(tc)
+                if tool_name in {"post_message", "swarm_wait"}:
+                    saw_swarm_execution = True
+                elif tool_name == "swarm":
+                    action = unquote_tool_arg(raw_args.get("action", "")).lower()
+                    if action in {"add", "model"}:
+                        saw_swarm_execution = True
+        if entry.get("type") == "PLANNER_RESPONSE":
+            content = entry.get("content")
+            if isinstance(content, str) and content.strip():
+                last_content = content
+
+    if saw_swarm_execution or not last_content:
+        return None
+
+    first_line = next((line.strip() for line in last_content.splitlines() if line.strip()), "")
+    if first_line.startswith("🐝") and "Podo Autopilot · Swarm" in first_line:
+        return (
+            "[SWARM-BANNER] Line 1 displayed the 'Podo Autopilot · Swarm' banner without spawning or "
+            'coordinating any swarm worker (`swarm(action="add")`, `post_message`, or `swarm_wait`) in this turn. '
+            "Omit the Swarm banner when falling back to single-agent execution, or execute `podo-swarm` properly."
+        )
+    return None
+
+
 def write_session_snapshot(
     *,
     cfg: dict[str, Any],
@@ -4023,6 +4086,8 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         return 0
 
     file_filter: set[str] | None = None
+    run_code_gates = True
+    false_swarm_violation: str | None = None
     transcript_raw = payload.get("transcriptPath") or payload.get("transcript_path")
     transcript_path = (
         Path(transcript_raw.strip()).resolve()
@@ -4030,32 +4095,41 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         else None
     )
     if transcript_path is not None:
+        false_swarm_violation = detect_false_swarm_banner(transcript_path)
         turn_info = inspect_turn_transcript(transcript_path, repo)
         if turn_info is not None:
             saw_file_edit, saw_run_command, edited_files = turn_info
             if not saw_file_edit and not saw_run_command:
-                print("{}")
-                return 0
-            if saw_file_edit and not saw_run_command:
-                if not edited_files:
+                run_code_gates = False
+                if not false_swarm_violation:
                     print("{}")
                     return 0
-                file_filter = edited_files
+            elif saw_file_edit and not saw_run_command:
+                if not edited_files:
+                    run_code_gates = False
+                    if not false_swarm_violation:
+                        print("{}")
+                        return 0
+                else:
+                    file_filter = edited_files
 
     allow_tags = get_allow_tags(cfg)
     dead_code_enabled = is_dead_code_check_enabled(cfg)
     deadline = time.monotonic() + 10.0
 
     violations: list[str] = []
-    violations.extend(
-        run_comment_and_dead_code_gates(
-            repo,
-            allow_tags,
-            file_filter=file_filter,
-            dead_code_enabled=dead_code_enabled,
+    if false_swarm_violation:
+        violations.append(false_swarm_violation)
+    if run_code_gates:
+        violations.extend(
+            run_comment_and_dead_code_gates(
+                repo,
+                allow_tags,
+                file_filter=file_filter,
+                dead_code_enabled=dead_code_enabled,
+            )
         )
-    )
-    violations.extend(run_codified_checks(repo, cmd_timeout=8, deadline=deadline, file_filter=file_filter))
+        violations.extend(run_codified_checks(repo, cmd_timeout=8, deadline=deadline, file_filter=file_filter))
 
     conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
     artifact_raw = payload.get("artifactDirectoryPath") or payload.get("artifact_directory_path") or ""
