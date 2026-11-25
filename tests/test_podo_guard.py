@@ -2161,6 +2161,68 @@ class AutopilotRouterTests(unittest.TestCase):
             self.assertEqual(rc_prose, 0)
             self.assertEqual(out_prose, {})
 
+    def test_hook_stop_falls_back_to_artifact_telemetry_and_multi_dag_init_churn_scoping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "podo-config.json"
+            cfg = GUARD.default_config()
+            GUARD.save_config(cfg, cfg_path)
+
+            repo = root / "clean_repo"
+            repo.mkdir()
+            init_git_repo(repo)
+            (repo / "app.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            run_git(repo, "add", "app.py")
+            run_git(repo, "commit", "-m", "init")
+            (repo / "app.py").write_text("def ok() -> int:\n    return 2\n", encoding="utf-8")
+
+            artifact_dir = root / "artifacts"
+            artifact_dir.mkdir()
+            payload = json.dumps(
+                {
+                    "terminationReason": "NO_TOOL_CALL",
+                    "cwd": str(repo),
+                    "conversationId": "conv-stop-fb",
+                    "artifactDirectoryPath": str(artifact_dir),
+                }
+            )
+            proc = run_cli(["--config", str(cfg_path), "--hook-stop"], stdin_text=payload)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((repo / ".podo").exists())
+            tel_file = artifact_dir / "podo-telemetry.jsonl"
+            self.assertTrue(tel_file.is_file())
+            events = [json.loads(line) for line in tel_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertTrue(any(ev.get("event") == "hook_stop" and ev.get("result") == "pass" for ev in events))
+
+            snap_data = json.loads((artifact_dir / "podo-session-snapshot.json").read_text(encoding="utf-8"))
+            self.assertGreaterEqual(snap_data["gate_metrics"]["total"], 1)
+            self.assertEqual(snap_data["gate_metrics"]["pass"], 1)
+
+            multi_events = [
+                {"event": "dag_init", "gate": "dag", "role": "coordinator", "result": "ok"},
+                {"event": "dag_update", "gate": "interrogator_gate", "role": "interrogator", "result": "verified"},
+                {"event": "dag_init", "gate": "dag", "role": "coordinator", "result": "ok"},
+                {"event": "dag_update", "gate": "interrogator_gate", "role": "interrogator", "result": "verified"},
+                {"event": "dag_init", "gate": "dag", "role": "coordinator", "result": "ok"},
+                {"event": "dag_update", "gate": "interrogator_gate", "role": "interrogator", "result": "verified"},
+            ]
+            latest_state = {
+                "title": "Latest Swarm Only",
+                "phases": [
+                    {
+                        "id": "phase-1",
+                        "name": "Phase 1",
+                        "gate_status": "verified",
+                        "interrogator_calls": 1,
+                        "nodes": [{"id": "t1", "title": "Task", "status": "verified", "role": "builder"}],
+                    }
+                ],
+            }
+            snap_multi = GUARD.compute_observability_snapshot(cfg=cfg, state=latest_state, events=multi_events)
+            anomaly_codes = [a["code"] for a in snap_multi["token_estimates"]["anomalies"]]
+            self.assertNotIn("HIGH_INTERROGATOR_CHURN", anomaly_codes)
+            self.assertEqual(snap_multi["token_estimates"]["by_role"]["interrogator"]["calls"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1899,11 +1899,27 @@ def compute_observability_snapshot(
 
     phase_divisor = max(1, len(phases) if phases else len(event_phases))
     interrogator_calls_total = by_role.get("interrogator", {}).get("calls", 0)
+    last_dag_init_idx = -1
+    for idx, ev in enumerate(all_events):
+        if str(ev.get("event") or "") == "dag_init":
+            last_dag_init_idx = idx
+    current_run_interrogator_calls = 0
+    if last_dag_init_idx >= 0:
+        for ev in all_events[last_dag_init_idx + 1 :]:
+            ev_type = str(ev.get("event") or "")
+            ev_role = str(ev.get("role") or "").strip().lower()
+            if ev_role == "interrogator" and ev_type in {"check", "hook_stop", "dag_update"}:
+                current_run_interrogator_calls += 1
+    churn_interrogator_calls = (
+        max(dag_interrogator_calls, current_run_interrogator_calls)
+        if phases and last_dag_init_idx >= 0
+        else interrogator_calls_total
+    )
     anomalies: list[dict[str, Any]] = []
 
     churn_threshold = thresholds["interrogator_calls_per_phase_warn"]
-    if interrogator_calls_total > 0 and (interrogator_calls_total / phase_divisor) >= churn_threshold:
-        ratio = round(interrogator_calls_total / phase_divisor, 2)
+    if churn_interrogator_calls > 0 and (churn_interrogator_calls / phase_divisor) >= churn_threshold:
+        ratio = round(churn_interrogator_calls / phase_divisor, 2)
         anomalies.append(
             {
                 "code": "HIGH_INTERROGATOR_CHURN",
@@ -4140,6 +4156,8 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
     )
     outcome = "pass" if not violations else ("observe" if mode == "observe" else "fail")
     telemetry_target = resolve_telemetry_target(repo=repo)
+    if telemetry_target is None and artifact_dir is not None:
+        telemetry_target = artifact_dir / "podo-telemetry.jsonl"
     emit_telemetry_event(
         cfg,
         telemetry_target,
