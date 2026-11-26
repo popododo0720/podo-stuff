@@ -51,6 +51,27 @@ NON_TOOL_STEP_TYPES = {
     "CONVERSATION_HISTORY",
 }
 
+VALID_AUTOPILOT_MODES = {
+    "direct",
+    "plan",
+    "grill-me",
+    "boost",
+    "goal",
+    "teamwork",
+    "swarm",
+    "schedule",
+    "automation",
+    "browser",
+    "learn",
+    "plugin",
+}
+
+LEGACY_MODE_ALIASES: dict[str, str] = {
+    "clarify": "grill-me",
+    "grill": "boost",
+    "research": "boost",
+}
+
 AUTOPILOT_DECISION_QUESTIONS: dict[str, Any] = {
     "continues_previous_task": {
         "type": "noul",
@@ -61,10 +82,17 @@ AUTOPILOT_DECISION_QUESTIONS: dict[str, Any] = {
         "instructions": "First decide whether Current User Request continues/approves Recent Conversation or starts a new unrelated topic. If it is a new topic, ignore Recent Conversation and judge Current User Request alone. If it approves or continues a proposed plan/task (e.g., 'ㅇㅋ ㄱㄱ', 'go ahead'), judge mode based on the full agreed scope in Recent Conversation.",
         "criteria": {
             "direct": "Normal conversation, conceptual question, explanation, quick lookup, status check, or small single-file edit.",
-            "swarm": "Multi-file implementation, new feature build, broad refactoring, or autonomous end-to-end coding task (including approving a previously discussed multi-item plan to start building) that benefits from parallel podo-swarm execution.",
-            "plan": "Architecture design, system trade-off analysis, or step-by-step planning requested before writing code.",
-            "grill": "Adversarial code review, security or bug audit, or critical evaluation challenging flaws in code or design.",
-            "research": "Deep technical research, literature/paper survey, broad multi-source web or codebase investigation, or competitive/benchmark comparison requiring thorough parallel research rather than a quick lookup.",
+            "plan": "Architecture design, system trade-off analysis, or step-by-step planning requested before writing code (/plan).",
+            "grill-me": "Underspecified or ambiguous goals where the assistant should ask focused questions one by one to lock down design decisions before coding (/grill-me).",
+            "boost": "Complex debugging, adversarial security or concurrency audit, deep multi-source research, or rigorous multi-perspective verification (/boost).",
+            "goal": "Long-running, overnight, or exhaustive autonomous objective that must persist until every acceptance criterion is verified end-to-end (/goal).",
+            "teamwork": "Large multi-track project that benefits from a team of autonomous specialist agents working across independent tracks (/teamwork).",
+            "swarm": "Multi-module parallel implementation, feature build, or refactoring across disjoint files suited for shared-board parallel swarm workers (including approving a multi-item plan to start building) (/swarm).",
+            "schedule": "Setting up a one-shot timer or recurring cron schedule to run a prompt or check periodically (/schedule).",
+            "automation": "Interactively designing and configuring a scheduled background automation workflow such as daily digests or recurring reports (/automation).",
+            "browser": "Live web browsing, UI verification, clicking, filling forms, inspecting rendered pages, or testing a web app in Chrome (/browser).",
+            "learn": "Persisting user corrections, coding conventions, environment setups, or recurring mistake guardrails so future sessions remember them (/learn).",
+            "plugin": "Installing, enabling, disabling, browsing, configuring, or authoring Antigravity plugins (/plugin).",
         },
     },
     "needs_arena": {
@@ -382,7 +410,8 @@ def parse_decisions_response(data: dict[str, Any]) -> dict[str, Any] | None:
         if isinstance(probs_raw, dict) and probs_raw:
             winning = str(max(probs_raw.items(), key=lambda kv: float(kv[1] or 0.0))[0])
     mode = str(winning).strip().lower()
-    if mode not in {"direct", "swarm", "plan", "grill", "research"}:
+    mode = LEGACY_MODE_ALIASES.get(mode, mode)
+    if mode not in VALID_AUTOPILOT_MODES:
         return None
     confidence_raw = mode_ans.get("confidence")
     confidence = float(confidence_raw) if isinstance(confidence_raw, (int, float)) else 0.0
@@ -546,18 +575,31 @@ def evaluate_autopilot_decision_detailed(
     if is_complex and is_high_ambiguity:
         clar_pct = f"{float(clarification_prob):.0%}"
         banner = (
-            f"🧭 **[Podo Autopilot · Clarify]** 규모가 큰 요청이지만 스펙이 모호해 핵심 확인 질문을 먼저 드립니다. "
-            f"*(모호도 {clar_pct} · 복잡도 {float(complexity_score):.1f}/4)*"
+            f"🧭 **[Podo Autopilot · Grill-Me]** 규모가 큰 요청이지만 스펙이 모호해 핵심 결정 질문을 먼저 드립니다. "
+            f"*(모호도 {clar_pct} · 복잡도 {float(complexity_score):.1f}/4 · `/grill-me` 권장)*"
         )
         directive = (
             f"[Podo Autopilot Router] gemini-decision-1 flagged a complex but underspecified request "
             f"(complexity={float(complexity_score):.2f}, needs_clarification={float(clarification_prob):.2f}). "
-            "Do NOT spawn swarm workers or edit code yet; ask 1-3 concise clarifying questions to lock down scope, target modules, and constraints first."
+            "Do NOT spawn swarm workers or edit code yet; run a focused `/grill-me`-style alignment interview using `ask_question` "
+            "(1-3 concise decision questions) to lock down scope, target modules, and constraints first."
         )
-        return "clarify", "high_ambiguity_clarify", wrap_autopilot_system_message(directive, banner, show_banner)
+        return "grill-me", "high_ambiguity_grill_me", wrap_autopilot_system_message(directive, banner, show_banner)
 
-    if mode != "direct" and confidence >= threshold:
-        conf_pct = f"{confidence:.0%}"
+    parallel_exec_mass = (
+        float(probs.get("swarm") or 0.0)
+        + float(probs.get("teamwork") or 0.0)
+        + float(probs.get("goal") or 0.0)
+    )
+    boost_exec_mass = float(probs.get("boost") or 0.0) + float(probs.get("swarm") or 0.0)
+    effective_confidence = confidence
+    if mode in {"swarm", "teamwork", "goal"} and is_complex and parallel_exec_mass > effective_confidence:
+        effective_confidence = parallel_exec_mass
+    elif mode == "boost" and is_complex and boost_exec_mass > effective_confidence:
+        effective_confidence = boost_exec_mass
+
+    if mode != "direct" and effective_confidence >= threshold:
+        conf_pct = f"{effective_confidence:.0%}"
         if mode == "swarm":
             if is_low_complexity:
                 return "direct", "low_complexity_downgrade", {}
@@ -565,7 +607,7 @@ def evaluate_autopilot_decision_detailed(
                 is_complex
                 and isinstance(continues_prob, (int, float))
                 and float(continues_prob) < 0.5
-                and (confidence < 0.85 or float(complexity_score) < 3.0)
+                and (effective_confidence < 0.80 or float(complexity_score) < 3.0)
             )
             if unconfirmed_swarm:
                 banner = (
@@ -575,7 +617,8 @@ def evaluate_autopilot_decision_detailed(
                 directive = (
                     f"[Podo Autopilot Router] gemini-decision-1 classified a new unconfirmed request as SWARM "
                     f"(confidence={conf_pct}, complexity={float(complexity_score):.2f}, continues_previous_task={float(continues_prob):.2f}). "
-                    "Present a concise architecture and step-by-step execution plan first so the user can approve before spawning parallel swarm workers."
+                    "Present a concise architecture, Verification Stack scope (Browser QA / TLA+ / tests), and step-by-step execution plan first "
+                    "so the user can approve before spawning parallel swarm workers."
                     + egm_directive
                 )
                 return "plan", "unconfirmed_swarm_to_plan", wrap_autopilot_system_message(directive, banner, show_banner)
@@ -590,12 +633,13 @@ def evaluate_autopilot_decision_detailed(
                 " If Plan Mode (two-phase Orchestrator) is active, do NOT collapse into single-agent sequential edits: "
                 f"read {swarm_skill_path}, design disjoint parallel DAG phases and role models from podo-config.json during planning, "
                 'and explicitly instruct the execution turn inside `exit_plan_mode` to run the `podo-swarm` workflow '
-                '(spawning parallel `builder` workers via `swarm(action="add")`, Tier-1 `podo-guard.py`, and phase-boundary `interrogator` review).'
+                '(spawning parallel `builder` workers via native `swarm(action="add")`, Tier-1 `podo-guard.py`, and phase-boundary `interrogator` + Verification Stack checks).'
             )
-            banner = f"🐝 **[Podo Autopilot · Swarm]** 대규모 구현 작업으로 판단되어 `podo-swarm` 파이프라인으로 자동 실행합니다. *(신뢰도 {conf_pct}{arena_note})*"
+            banner = f"🐝 **[Podo Autopilot · Swarm]** 대규모 병렬 구현으로 판단되어 네이티브 `swarm` + `podo-swarm` 검증 레이어로 실행합니다. *(신뢰도 {conf_pct}{arena_note})*"
             directive = (
                 f"[Podo Autopilot Router] gemini-decision-1 classified this request as SWARM (confidence={conf_pct}). "
-                f"Do NOT ask the user to type /podo-swarm; immediately read {swarm_skill_path} and execute the phased parallel podo-swarm workflow using the configured role models in podo-config.json."
+                f"Do NOT ask the user to type /podo-swarm; immediately read {swarm_skill_path} and execute on top of native Antigravity `swarm` "
+                "using the configured role models in podo-config.json and the 3-axis Verification Stack (`podo-guard.py verify-stack`, Browser QA, TLA+, Learn Loop)."
                 + arena_directive
                 + plan_mode_directive
             )
@@ -614,33 +658,100 @@ def evaluate_autopilot_decision_detailed(
                     banner_condition=swarm_banner_condition,
                 ),
             )
-        elif mode == "grill":
-            banner = f"🔥 **[Podo Autopilot · Grill]** 엄격한 코드·설계 검증 모드로 자동 전환합니다. *(신뢰도 {conf_pct})*"
+        if mode == "grill-me":
+            banner = f"🧭 **[Podo Autopilot · Grill-Me]** 설계 결정을 확정하기 위해 인터뷰 모드로 전환합니다. *(신뢰도 {conf_pct} · `/grill-me`)*"
             directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as GRILL (confidence={conf_pct}). "
-                "Act as an adversarial senior reviewer: scrutinize security holes, race conditions, hidden assumptions, edge cases, and architectural flaws before proposing fixes."
+                f"[Podo Autopilot Router] gemini-decision-1 classified this request as GRILL-ME (confidence={conf_pct}). "
+                "Do NOT write code yet. Run an interactive decision-locking interview using `ask_question` (1-3 concrete questions at a time) "
+                "to resolve ambiguity, trade-offs, and acceptance criteria. Mention `/grill-me` if the user wants an extended native interview."
             )
-            effective_mode = "grill"
-        elif mode == "research":
-            banner = f"🔎 **[Podo Autopilot · Research]** 심층 리서치 모드로 자동 전환합니다. *(신뢰도 {conf_pct})*"
+            effective_mode = "grill-me"
+        elif mode == "boost":
+            banner = f"🚀 **[Podo Autopilot · Boost]** 심층 분석·다관점 검증 모드로 전환합니다. *(신뢰도 {conf_pct} · `/boost`)*"
             directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as RESEARCH (confidence={conf_pct}). "
-                "Run thorough parallel web and/or codebase research (using `search_web`, a `research` subagent, or `gemini-api` Deep Research when appropriate), "
-                "cross-check primary sources, papers, and benchmarks, and deliver a structured, citation-backed synthesis."
+                f"[Podo Autopilot Router] gemini-decision-1 classified this request as BOOST (confidence={conf_pct}). "
+                "Apply rigorous deep analysis, adversarial scrutiny (security, race conditions, edge cases), multi-source research (`search_web` / `research` subagent), "
+                "and real Verification Stack proof (`podo-guard.py verify-stack`, Browser QA via `browser`, TLA+ TLC when stateful). "
+                "Mention `/boost` if the user wants Antigravity's native boost runtime."
             )
-            effective_mode = "research"
+            effective_mode = "boost"
+        elif mode == "goal":
+            if is_low_complexity:
+                return "direct", "low_complexity_downgrade", {}
+            banner = f"🎯 **[Podo Autopilot · Goal]** 장기·완주형 자율 목표 모드로 전환합니다. *(신뢰도 {conf_pct} · `/goal` 권장)*"
+            directive = (
+                f"[Podo Autopilot Router] gemini-decision-1 classified this request as GOAL (confidence={conf_pct}). "
+                "Break the objective into explicit verifiable milestones, persist through full Verification Stack gates "
+                "(`podo-guard.py check`, `verify-stack`, Browser QA, TLA+ when applicable) without cutting corners, "
+                "and recommend `/goal` if the user wants unattended overnight persistence."
+            )
+            effective_mode = "goal"
+        elif mode == "teamwork":
+            if is_low_complexity:
+                return "direct", "low_complexity_downgrade", {}
+            banner = f"🤝 **[Podo Autopilot · Teamwork]** 다중 트랙 자율 팀 협업 모드로 전환합니다. *(신뢰도 {conf_pct} · `/teamwork` 권장)*"
+            directive = (
+                f"[Podo Autopilot Router] gemini-decision-1 classified this request as TEAMWORK (confidence={conf_pct}). "
+                "Decompose independent workstreams across specialist subagents (`invoke_subagent`) or native `swarm` channels, "
+                "and gate integration with `podo-guard.py verify-stack` (Browser QA, TLA+, Learn Loop). Recommend `/teamwork` for full native team orchestration."
+            )
+            effective_mode = "teamwork"
+        elif mode == "schedule":
+            banner = f"⏰ **[Podo Autopilot · Schedule]** 타이머·크론 스케줄 모드로 전환합니다. *(신뢰도 {conf_pct} · `/schedule`)*"
+            directive = (
+                f"[Podo Autopilot Router] gemini-decision-1 classified this request as SCHEDULE (confidence={conf_pct}). "
+                "Use the native `schedule` tool (`DurationSeconds` for one-shot timers or `CronExpression` for recurring jobs; `IsDaemon=true` for standing schedules) "
+                "and mention `/schedule` as a quick shortcut."
+            )
+            effective_mode = "schedule"
+        elif mode == "automation":
+            banner = f"⚙️ **[Podo Autopilot · Automation]** 백그라운드 자동화 설계 모드로 전환합니다. *(신뢰도 {conf_pct} · `/automation`)*"
+            directive = (
+                f"[Podo Autopilot Router] gemini-decision-1 classified this request as AUTOMATION (confidence={conf_pct}). "
+                "Read the built-in `automation` skill (`SKILL.md`) first and interactively design the recurring background automation workflow."
+            )
+            effective_mode = "automation"
+        elif mode == "browser":
+            banner = f"🌐 **[Podo Autopilot · Browser]** 라이브 브라우저 검증·조작 모드로 전환합니다. *(신뢰도 {conf_pct} · `/browser`)*"
+            directive = (
+                f"[Podo Autopilot Router] gemini-decision-1 classified this request as BROWSER (confidence={conf_pct}). "
+                "Delegate live web inspection, UI interaction, and end-to-end visual verification directly to the `browser` subagent "
+                "(`invoke_subagent` with `TypeName='browser'`), and load `chrome-devtools` or `a11y-debugging` skills when debugging DOM, console, or network issues."
+            )
+            effective_mode = "browser"
+        elif mode == "learn":
+            banner = f"🧠 **[Podo Autopilot · Learn]** 교정 사항 영구 반영·규칙화 모드로 전환합니다. *(신뢰도 {conf_pct} · `/learn`)*"
+            directive = (
+                f"[Podo Autopilot Router] gemini-decision-1 classified this request as LEARN (confidence={conf_pct}). "
+                "For mechanical code defects, encode permanent checks with `podo-guard.py codify` (and review `podo-guard.py evolve`). "
+                "For workflow, style, or environment preferences, summarize the exact durable rule and recommend the user run `/learn` to persist it across sessions."
+            )
+            effective_mode = "learn"
+        elif mode == "plugin":
+            banner = f"🧩 **[Podo Autopilot · Plugin]** 플러그인 관리·제작 모드로 전환합니다. *(신뢰도 {conf_pct} · `/plugin`)*"
+            directive = (
+                f"[Podo Autopilot Router] gemini-decision-1 classified this request as PLUGIN (confidence={conf_pct}). "
+                "Read the built-in `plugin` skill (`SKILL.md`) and use `search_marketplace` when discovering marketplace plugins. Mention `/plugin` as a UI shortcut."
+            )
+            effective_mode = "plugin"
         else:
-            banner = f"🏗️ **[Podo Autopilot · Plan]** 구현 전 아키텍처·단계별 설계 모드로 자동 전환합니다. *(신뢰도 {conf_pct}{egm_note})*"
+            banner = f"🏗️ **[Podo Autopilot · Plan]** 구현 전 아키텍처·단계별 설계 모드로 전환합니다. *(신뢰도 {conf_pct}{egm_note} · `/plan`)*"
             directive = (
                 f"[Podo Autopilot Router] gemini-decision-1 classified this request as PLAN (confidence={conf_pct}). "
-                "Present a concise architecture design, key trade-offs, and a concrete step-by-step execution plan before making code edits."
+                "Present a concise architecture design, key trade-offs, Verification Stack scope (Browser QA / TLA+ / tests), "
+                "and a concrete step-by-step execution plan before making code edits."
                 + egm_directive
             )
             effective_mode = "plan"
 
         return effective_mode, "confident_mode", wrap_autopilot_system_message(directive, banner, show_banner)
 
-    swarm_plan_mass = float(probs.get("swarm") or 0.0) + float(probs.get("plan") or 0.0)
+    swarm_plan_mass = (
+        float(probs.get("swarm") or 0.0)
+        + float(probs.get("teamwork") or 0.0)
+        + float(probs.get("goal") or 0.0)
+        + float(probs.get("plan") or 0.0)
+    )
     if is_complex and swarm_plan_mass >= boundary_plan_threshold:
         mass_pct = f"{swarm_plan_mass:.0%}"
         banner = (
@@ -650,7 +761,7 @@ def evaluate_autopilot_decision_detailed(
         directive = (
             f"[Podo Autopilot Router] gemini-decision-1 saw a complex task on the swarm/plan boundary "
             f"(P(swarm)+P(plan)={mass_pct}, complexity={float(complexity_score):.2f}). "
-            "Present a concise architecture and step-by-step execution plan first so the user can approve before spawning parallel workers."
+            "Present a concise architecture, Verification Stack scope, and step-by-step execution plan first so the user can approve before spawning parallel workers."
             + egm_directive
         )
         return "plan", "complex_boundary_plan", wrap_autopilot_system_message(directive, banner, show_banner)

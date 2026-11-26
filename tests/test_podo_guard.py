@@ -1597,7 +1597,7 @@ class AutopilotRouterTests(unittest.TestCase):
             )
             self.assertEqual(rc_g, 0)
             self.assertNotIn("metadata", out_g["injectSteps"][0]["systemMessage"])
-            self.assertIn("Podo Autopilot · Grill", out_g["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("Podo Autopilot · Boost", out_g["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             plan_resp = {
                 "answers": {
@@ -1824,7 +1824,7 @@ class AutopilotRouterTests(unittest.TestCase):
             )
             self.assertEqual(rc_amb, 0)
             self.assertNotIn("metadata", out_amb["injectSteps"][0]["systemMessage"])
-            self.assertIn("Podo Autopilot · Clarify", out_amb["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("Podo Autopilot · Grill-Me", out_amb["injectSteps"][0]["systemMessage"]["systemMessage"])
             self.assertIn("Do NOT spawn swarm workers", out_amb["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             boundary_resp = {
@@ -1903,7 +1903,7 @@ class AutopilotRouterTests(unittest.TestCase):
             )
             self.assertEqual(rc_r, 0)
             self.assertNotIn("metadata", out_r["injectSteps"][0]["systemMessage"])
-            self.assertIn("Podo Autopilot · Research", out_r["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("Podo Autopilot · Boost", out_r["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             unconfirmed_swarm = {
                 "answers": {
@@ -2222,6 +2222,104 @@ class AutopilotRouterTests(unittest.TestCase):
             anomaly_codes = [a["code"] for a in snap_multi["token_estimates"]["anomalies"]]
             self.assertNotIn("HIGH_INTERROGATOR_CHURN", anomaly_codes)
             self.assertEqual(snap_multi["token_estimates"]["by_role"]["interrogator"]["calls"], 3)
+
+
+class SlashAlignedRoutesAndVerificationStackTests(unittest.TestCase):
+    def test_all_slash_aligned_autopilot_routes(self) -> None:
+        cfg = GUARD.get_autopilot_config(GUARD.default_config())
+        route_expectations = [
+            ("plan", "Podo Autopilot · Plan", "/plan"),
+            ("grill-me", "Podo Autopilot · Grill-Me", "ask_question"),
+            ("boost", "Podo Autopilot · Boost", "/boost"),
+            ("goal", "Podo Autopilot · Goal", "/goal"),
+            ("teamwork", "Podo Autopilot · Teamwork", "/teamwork"),
+            ("schedule", "Podo Autopilot · Schedule", "schedule"),
+            ("automation", "Podo Autopilot · Automation", "automation"),
+            ("browser", "Podo Autopilot · Browser", "browser"),
+            ("learn", "Podo Autopilot · Learn", "/learn"),
+            ("plugin", "Podo Autopilot · Plugin", "plugin"),
+        ]
+        for mode_name, expected_banner, expected_token in route_expectations:
+            decision = {
+                "mode": mode_name,
+                "confidence": 0.9,
+                "probabilities": {mode_name: 0.9},
+                "needs_arena_prob": 0.1,
+                "complexity_score": 3.0,
+                "needs_clarification_prob": 0.1,
+                "continues_previous_task_prob": 0.8,
+            }
+            eff_mode, payload = GUARD.evaluate_autopilot_decision(decision, cfg)
+            self.assertEqual(eff_mode, mode_name)
+            sys_msg = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn(expected_banner, sys_msg)
+            self.assertIn(expected_token, sys_msg)
+
+    def test_verify_stack_detects_browser_tla_and_learn_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "specs").mkdir()
+            (repo / "specs" / "RoomPhase.tla").write_text(
+                "---- MODULE RoomPhase ----\nEXTENDS Naturals\n====\n",
+                encoding="utf-8",
+            )
+            (repo / ".podo").mkdir()
+            (repo / ".podo" / "telemetry.jsonl").write_text(
+                "\n".join(
+                    json.dumps(
+                        {
+                            "ts": time.time(),
+                            "event": "hook_stop",
+                            "gate": "no-comments",
+                            "result": "fail",
+                            "files": ["src/client/app.ts"],
+                        }
+                    )
+                    for _ in range(3)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            proc = run_cli(
+                [
+                    "verify-stack",
+                    "--repo",
+                    str(repo),
+                    "--files",
+                    "src/client/app.ts,src/server/rooms/NeoBurgerRoom.ts,tests/app.test.ts",
+                    "--json",
+                ]
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads(proc.stdout)
+            self.assertTrue(report["browser_qa"]["required"])
+            self.assertEqual(report["browser_qa"]["matched_files"], ["src/client/app.ts"])
+            self.assertTrue(report["tla_plus"]["required"])
+            self.assertEqual(report["tla_plus"]["specs"], ["specs/RoomPhase.tla"])
+            self.assertIn("src/server/rooms/NeoBurgerRoom.ts", report["tla_plus"]["stateful_files"])
+            self.assertTrue(report["learn_loop"]["recommended"])
+
+            with mock.patch("podo.verify.find_tlc_command", return_value=None):
+                advisory = GUARD.run_tla_checks(repo, strict=False)
+                self.assertEqual(advisory["status"], "advisory")
+                self.assertEqual(advisory["violations"], [])
+                strict_fail = GUARD.run_tla_checks(repo, strict=True)
+                self.assertEqual(strict_fail["status"], "fail")
+                self.assertTrue(strict_fail["violations"])
+
+            fake_ok = subprocess.CompletedProcess(
+                args=["tlc"],
+                returncode=0,
+                stdout="Model checking completed.\n",
+                stderr="",
+            )
+            with (
+                mock.patch("podo.verify.find_tlc_command", return_value=["tlc"]),
+                mock.patch("podo.verify.subprocess.run", return_value=fake_ok),
+            ):
+                passed = GUARD.run_tla_checks(repo, strict=True)
+                self.assertEqual(passed["status"], "pass")
+                self.assertEqual(passed["passed"], ["specs/RoomPhase.tla"])
 
 
 if __name__ == "__main__":

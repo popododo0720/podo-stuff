@@ -50,6 +50,14 @@ from podo.common import (
     trust_checks_file,
     utc_now_iso,
 )
+from podo.verify import (
+    build_verification_stack_plan,
+    detect_frontend_changes,
+    detect_stateful_changes,
+    detect_tla_specs,
+    format_verification_stack_report,
+    run_tla_checks,
+)
 
 __all__ = [
     "AUTOPILOT_DECISION_QUESTIONS",
@@ -63,6 +71,12 @@ __all__ = [
     "extract_recent_transcript_context",
     "get_autopilot_config",
     "handle_hook_pre_invocation",
+    "build_verification_stack_plan",
+    "detect_frontend_changes",
+    "detect_stateful_changes",
+    "detect_tla_specs",
+    "format_verification_stack_report",
+    "run_tla_checks",
     "is_checks_file_trusted",
     "is_telemetry_enabled",
     "load_effective_config",
@@ -2104,6 +2118,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     violations.extend(run_codified_checks(repo, file_filter=file_filter))
     if args.run_verify:
         violations.extend(run_verify_script(repo))
+    if getattr(args, "run_tla", False):
+        tla_res = run_tla_checks(repo, strict=bool(getattr(args, "tla_strict", False)))
+        violations.extend(tla_res.get("violations") or [])
 
     has_git_base_error = any(v.startswith("[GIT-BASE]") for v in violations)
     if not violations:
@@ -2149,6 +2166,37 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     print("[podo-guard] OK: 0 violations (no-comments, dead-code & structural checks passed).")
     return 0
+
+
+def cmd_verify_stack(args: argparse.Namespace) -> int:
+    """Inspect changed files and emit the 3-axis Verification Stack plan (Browser QA, TLA+, Learn Loop)."""
+    repo = Path(args.repo).resolve()
+    file_filter = parse_files_csv(args.files, repo)
+    if file_filter is not None:
+        changed_files = sorted(file_filter)
+    else:
+        added_lines, _ = collect_git_added_lines(repo, base_ref=args.base)
+        changed_files = sorted(added_lines.keys())
+
+    telemetry_paths = collect_telemetry_paths(repo=repo, explicit_path=args.telemetry_file)
+    evolve_report = analyze_rule_evolution(
+        repo,
+        telemetry_paths,
+        min_count=3,
+        stale_days=30,
+    )
+    plan = build_verification_stack_plan(
+        repo,
+        changed_files,
+        run_tla=bool(args.run_tla),
+        tla_strict=bool(args.tla_strict),
+        evolve_report=evolve_report,
+    )
+    if args.json:
+        print(json.dumps(plan, indent=2, ensure_ascii=False))
+    else:
+        print(format_verification_stack_report(plan))
+    return 1 if plan["violations"] else 0
 
 
 def cmd_codify(args: argparse.Namespace) -> int:
@@ -4238,10 +4286,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--files", help="Comma-separated repo-relative paths to scope checks to")
     p_check.add_argument("--mode", choices=("enforce", "observe"), default="enforce", help="Enforcement mode")
     p_check.add_argument("--run-verify", action="store_true", help="Also execute .podo/verify.sh if present")
+    p_check.add_argument("--run-tla", action="store_true", help="Also run TLC model checking on discovered .tla specs")
+    p_check.add_argument("--tla-strict", action="store_true", help="Fail if .tla specs exist but TLC is not installed")
     p_check.add_argument("--telemetry-file", help="Optional JSONL telemetry output path")
     p_check.add_argument("--phase", help="Optional phase identifier for telemetry attribution")
     p_check.add_argument("--worker", help="Optional worker name for telemetry attribution")
     p_check.add_argument("--role", help="Optional role name for telemetry attribution")
+
+    p_vstack = sub.add_parser(
+        "verify-stack",
+        help="Evaluate 3-axis Verification Stack (Browser QA, TLA+ TLC, Closed-Loop Learning)",
+    )
+    p_vstack.add_argument("--repo", default=".", help="Repository path to inspect")
+    p_vstack.add_argument("--base", help="Git base ref for detecting changed files")
+    p_vstack.add_argument("--files", help="Comma-separated repo-relative paths to evaluate")
+    p_vstack.add_argument("--run-tla", action="store_true", help="Execute TLC on discovered .tla specs")
+    p_vstack.add_argument("--tla-strict", action="store_true", help="Fail if .tla specs exist but TLC is missing")
+    p_vstack.add_argument("--telemetry-file", help="Optional JSONL telemetry log path for learn-loop evolution")
+    p_vstack.add_argument("--json", action="store_true", help="Output Verification Stack plan as JSON")
 
     p_codify = sub.add_parser("codify", help="Add a deterministic check to .podo/checks.json")
     p_codify.add_argument("--repo", default=".", help="Repository path")
@@ -4333,6 +4395,8 @@ def main() -> int:
         return handle_hook_stop(config_path=config_path)
     if args.command == "check":
         return cmd_check(args)
+    if args.command == "verify-stack":
+        return cmd_verify_stack(args)
     if args.command == "codify":
         return cmd_codify(args)
     if args.command == "trust":

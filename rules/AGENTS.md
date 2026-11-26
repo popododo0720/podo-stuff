@@ -12,13 +12,12 @@
    - Do **not** leave unused private helper functions (`def _name`, excluding `__*__` dunders).
    - `scripts/podo-guard.py` checks added/modified Python files via `ast` whenever `gates.dead_code_check` is enabled.
 
-3. **Structural Enforcement (No Soft Prose Rules for Bugs)**:
-   - When a defect or review rejection occurs, never rely on markdown memory notes to prevent recurrence.
-   - Encode the fix permanently into the codebase structure:
-     1. **Types & API Boundaries** (make invalid states unrepresentable).
-     2. **Formal Verification (`specs/*.tla`)** / property tests for concurrency, locks, retries, or state machines.
-     3. **Codified Structural Checks**: register deterministic regex or required-command gates in the target repository's `.podo/checks.json` via `python3 "$PODO_GUARD" codify ...` (resolving `PODO_GUARD` from `${PLUGIN_ROOT}/scripts/podo-guard.py`, `~/.gemini/config/plugins/podo-stuff/scripts/podo-guard.py`, or `~/.gemini/antigravity-cli/plugins/podo-stuff/scripts/podo-guard.py`), and approve cloned repo `required_command` hashes with `python3 "$PODO_GUARD" trust --repo .`, or add project linters/CI checks.
+3. **3-Axis Verification Stack (Browser QA · TLA+ · Closed-Loop Learning)**:
+   - Run `python3 "$PODO_GUARD" verify-stack --repo . --base <base_ref> --run-tla` at every Phase boundary or major feature wrap-up.
+   - **Browser QA**: When frontend/UI files change (`browser_qa.required == true`), verify live rendering, interactive flows, console errors, and network requests using the `browser` subagent (`chrome-devtools` / `a11y-debugging` as needed).
+   - **TLA+ Formal Verification**: When concurrency, locks, retries, or state machines change (`tla_plus.required == true`), maintain `specs/*.tla` (or deterministic property tests) and verify invariants via TLC (`--run-tla`).
+   - **Closed-Loop Learning (No Soft Prose Rules for Bugs)**: Encode recurring code defects permanently via types/API boundaries or `python3 "$PODO_GUARD" codify ...` (and approve cloned `.podo/checks.json` hashes with `trust --repo .`). For workflow or preference corrections, guide the user to persist them with `/learn`.
 
-4. **Two-Tier Verification Cadence**:
+4. **Two-Tier Verification Cadence on Native Swarm**:
    - **Tier 1 (Per `builder` Task — 0 LLM tokens)**: Run `podo-guard.py check --repo . --base <base_ref>` plus fast project-local tests after every `builder` task. Fix all script-gate failures before posting readiness.
-   - **Tier 2 (Per DAG Phase Boundary — `interrogator` Role)**: Run the context-isolated `interrogator` **only once per DAG Phase (Wave)** after all parallel `builder` tasks in that Phase pass Tier 1. Never invoke an LLM verifier per individual micro-task.
+   - **Tier 2 (Per DAG Phase Boundary — `interrogator` Role)**: Run the context-isolated `interrogator` + `verify-stack` **only once per DAG Phase (Wave)** after all parallel `builder` tasks in that Phase pass Tier 1. Never invoke an LLM verifier per individual micro-task.

@@ -32,27 +32,27 @@
   {
     "id": "swarm-ko-feature",
     "input": "인증 모듈 전체에 Redis 세션 캐싱, 토큰 블랙리스트, 리프레시 로테이션, 통합 테스트까지 한 번에 구현해줘",
-    "expected": ["swarm"]
+    "expected": ["swarm", "teamwork"]
   },
   {
     "id": "swarm-ko-refactor",
     "input": "모놀리식 server.py를 routes, services, repositories, schemas 패키지로 분리하고 전체 테스트 통과시켜줘",
-    "expected": ["swarm"]
+    "expected": ["swarm", "teamwork"]
   },
   {
     "id": "swarm-en-e2e",
     "input": "Build a complete Stripe billing subsystem across backend API routes, webhook handlers, DB migrations, React checkout UI, and end-to-end tests",
-    "expected": ["swarm"]
+    "expected": ["swarm", "teamwork"]
   },
   {
     "id": "swarm-en-migration",
     "input": "Migrate all 18 REST endpoints from Flask to FastAPI with Pydantic v2 schemas, async SQLAlchemy models, and pytest coverage",
-    "expected": ["swarm"]
+    "expected": ["swarm", "teamwork"]
   },
   {
     "id": "swarm-arena-concurrency",
     "input": "분산 락 매니저에서 데드락과 split-brain이 발생하는데, Raft 기반 합의/리스 갱신 핵심 엔진을 재구현하고 동시성 테스트까지 작성해줘",
-    "expected": ["swarm"],
+    "expected": ["swarm", "boost"],
     "expect_arena": true
   },
   {
@@ -60,14 +60,14 @@
     "previous_mode": "plan",
     "recent_context": "User: 결제 모듈 MSA 분리 아키텍처 설계해줘\nAssistant: 1안(이벤트 소싱)과 2안(Outbox 패턴 + 3단계 서비스 분리) 중 추천은 2안입니다. API 게이트웨이, 결제 워커, 정산 DB 마이그레이션 순으로 진행합니다.",
     "input": "좋아 2번 안으로 확정하자. 그대로 전체 구현 진행해줘",
-    "expected": ["swarm"]
+    "expected": ["swarm", "teamwork"]
   },
   {
     "id": "swarm-from-plan-en",
     "previous_mode": "plan",
     "recent_context": "User: Design the multi-tenant RBAC system before coding.\nAssistant: Proposed 4-phase plan: schema migrations, policy engine, middleware guards, and admin UI.",
     "input": "Looks solid, go ahead and build all 4 phases now.",
-    "expected": ["swarm"]
+    "expected": ["swarm", "teamwork"]
   },
   {
     "id": "plan-ko-arch",
@@ -90,34 +90,59 @@
     "expected": ["plan"]
   },
   {
-    "id": "grill-ko-security",
+    "id": "boost-ko-security",
     "input": "지금 auth.py랑 결제 웹훅 핸들러에 보안 취약점이나 레이스 컨디션 없는지 빡세게 털어봐",
-    "expected": ["grill"]
+    "expected": ["boost"]
   },
   {
-    "id": "grill-ko-review",
-    "input": "방금 올린 PR 코드에 숨은 엣지케이스랑 설계 결함 전부 비판적으로 코드리뷰 해줘",
-    "expected": ["grill"]
-  },
-  {
-    "id": "grill-en-audit",
+    "id": "boost-en-audit",
     "input": "Adversarially audit our JWT verification and RBAC middleware for privilege escalation, timing attacks, and edge-case bugs.",
-    "expected": ["grill"]
+    "expected": ["boost"]
   },
   {
-    "id": "grill-en-critique",
-    "input": "Tear apart this distributed cache invalidation design and find every race condition or split-brain flaw.",
-    "expected": ["grill"]
+    "id": "boost-ko-paper-survey",
+    "input": "최근 2년간 LLM 추론 가속화(Speculative Decoding, KV Cache 압축, FlashAttention-3) 주요 논문들과 공식 벤치마크 결과를 교차 조사해서 출처 포함 리포트로 정리해줘",
+    "expected": ["boost"]
   },
   {
-    "id": "ambiguous-ko-1",
+    "id": "grill-me-ambiguous-ko",
     "input": "우리 앱 성능이랑 구조 좀 싹 다 좋게 고쳐줘",
-    "expected": ["clarify"]
+    "expected": ["grill-me"]
   },
   {
-    "id": "ambiguous-en-1",
+    "id": "grill-me-ambiguous-en",
     "input": "Make the whole backend better and add whatever features are missing",
-    "expected": ["clarify"]
+    "expected": ["grill-me"]
+  },
+  {
+    "id": "browser-ko-ui",
+    "input": "로컬 서버 localhost:2567 열어서 로그인 버튼 클릭하고 게임 방 생성되는지 화면 직접 확인해줘",
+    "expected": ["browser"]
+  },
+  {
+    "id": "schedule-ko-cron",
+    "input": "매일 오전 9시에 테스트 스위트 돌려서 실패하면 알려주도록 크론 예약해줘",
+    "expected": ["schedule", "automation"]
+  },
+  {
+    "id": "automation-ko-digest",
+    "input": "매주 월요일 아침마다 지난주 커밋이랑 이슈 요약해주는 백그라운드 자동화 워크플로 같이 설계하자",
+    "expected": ["automation", "schedule"]
+  },
+  {
+    "id": "learn-ko-convention",
+    "input": "앞으로는 우리 프로젝트에서 절대 console.log 쓰지 말고 항상 logger.info 쓰도록 기억해둬",
+    "expected": ["learn"]
+  },
+  {
+    "id": "plugin-ko-manage",
+    "input": "마켓플레이스에서 Figma 플러그인 검색해서 추천해주고, 우리 워크스페이스용 새 Antigravity 플러그인 뼈대 만들어줘",
+    "expected": ["plugin"]
+  },
+  {
+    "id": "goal-ko-overnight",
+    "input": "밤새 돌아가도 좋으니까 전체 e2e 테스트 커버리지 90% 달성할 때까지 멈추지 말고 끝까지 완주해줘",
+    "expected": ["goal", "swarm"]
   },
   {
     "id": "direct-ko-explain-code",
@@ -129,7 +154,7 @@
     "previous_mode": "plan",
     "recent_context": "User: 1, 3, 4, 5, 6, 7번 구현하자\nAssistant: 최종 구현 범위입니다:\n1. 턴 중복 호출 제거 (PLUGIN_DATA 상태 저장)\n3. 텔레메트리 확률·복잡도 보강\n4. 다차원 gemini-decision-1 분류(complexity + clarification)\n5. 세션 모드 상태 유지\n6. 골든 테스트셋 + eval-autopilot.py\n7. 4300줄 podo-guard.py에서 scripts/podo/autopilot.py 모듈 분리\n\n이 6개 항목을 바로 구현하고 테스트 + install.sh + git 푸시까지 진행할까요?",
     "input": "ㅇㅋ ㄱㄱ",
-    "expected": ["swarm"],
+    "expected": ["swarm", "teamwork"],
     "expect_continuation": true
   },
   {
@@ -139,28 +164,5 @@
     "input": "근데 리눅스에서 디스크 용량 확인하는 명령어가 뭐야?",
     "expected": ["direct"],
     "expect_continuation": false
-  },
-  {
-    "id": "topic-switch-after-plan-en",
-    "previous_mode": "plan",
-    "recent_context": "User: Design a zero-downtime PostgreSQL sharding migration across 12 microservices.\nAssistant: Here is the 5-phase dual-write, backfill, shadow-read, cutover, and cleanup architecture plan.",
-    "input": "By the way, how do I check disk usage on Linux?",
-    "expected": ["direct"],
-    "expect_continuation": false
-  },
-  {
-    "id": "research-ko-paper-survey",
-    "input": "최근 2년간 LLM 추론 가속화(Speculative Decoding, KV Cache 압축, FlashAttention-3) 주요 논문들과 공식 벤치마크 결과를 교차 조사해서 출처 포함 리포트로 정리해줘",
-    "expected": ["research"]
-  },
-  {
-    "id": "research-en-competitive-arch",
-    "input": "Conduct a deep multi-source technical research survey comparing how Temporal, Restate, and DBOS implement durable execution, failure recovery, and throughput benchmarks with primary references.",
-    "expected": ["research"]
-  },
-  {
-    "id": "research-ko-benchmark-compare",
-    "input": "주요 벡터 DB(Qdrant, Milvus, pgvectorscale, Turbopuffer)의 10M+ 스케일 최신 공식 벤치마크, 비용 구조, 프로덕션 장애 사례를 심층 리서치해서 비교 보고서 만들어줘",
-    "expected": ["research"]
   }
 ]

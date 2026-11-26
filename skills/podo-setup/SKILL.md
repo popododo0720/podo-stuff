@@ -48,7 +48,7 @@ Manage effective `podo-stuff` configuration dynamically using live Antigravity m
 
 - `autopilot.enabled`: Toggle the `PreInvocation` router (`true` / `false`, or `PODO_AUTOPILOT=off` per session).
 - `autopilot.model`: Decisions model ID (`gemini-decision-1` by default).
-- `autopilot.confidence_threshold`: Minimum confidence (`0.65`) required before injecting `swarm`, `plan`, `grill`, or `research` mode (`direct` passes through silently; `research` activates deep parallel web/codebase investigation without requiring `complexity_min_for_swarm`).
+- `autopilot.confidence_threshold`: Minimum confidence (`0.65`) required before injecting an Antigravity-aligned route (`plan`, `grill-me`, `boost`, `goal`, `teamwork`, `swarm`, `schedule`, `automation`, `browser`, `learn`, `plugin`; `direct` passes through silently, and `/compact` stays in the 400K Context Rot health guard).
 - `autopilot.arena_threshold`: Minimum `needs_arena` probability (`0.70`) to recommend dual-model Arena competition during auto-swarm.
 - `autopilot.context_warn_tokens`: Session context threshold (`400000` / 400K tokens) that triggers a Context Rot warning recommending `/compact`.
 - `autopilot.error_loop_threshold`: Trailing consecutive `ERROR` tool-step threshold (`3`) that triggers an error-loop warning to stop thrashing and switch strategy.
