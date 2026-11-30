@@ -1555,7 +1555,7 @@ class AutopilotRouterTests(unittest.TestCase):
                     "mode": {
                         "winningOption": "swarm",
                         "confidence": 0.91,
-                        "probabilities": {"swarm": 0.91, "direct": 0.05, "plan": 0.02, "grill": 0.02},
+                        "probabilities": {"swarm": 0.91, "direct": 0.05, "plan": 0.02, "boost": 0.02},
                     },
                     "needs_arena": {"noul": 0.82, "confidence": 0.85},
                 }
@@ -1585,7 +1585,7 @@ class AutopilotRouterTests(unittest.TestCase):
 
             grill_resp = {
                 "answers": {
-                    "mode": {"winning_option": "grill", "confidence": 0.88},
+                    "mode": {"winning_option": "boost", "confidence": 0.88},
                     "needs_arena": {"noul": 0.1},
                 }
             }
@@ -1693,7 +1693,7 @@ class AutopilotRouterTests(unittest.TestCase):
                     "mode": {
                         "winning_option": "plan",
                         "confidence": 0.84,
-                        "probabilities": {"plan": 0.84, "swarm": 0.1, "direct": 0.04, "grill": 0.02},
+                        "probabilities": {"plan": 0.84, "swarm": 0.1, "direct": 0.04, "boost": 0.02},
                     },
                     "needs_arena": {"noul": 0.15},
                     "complexity": {"score": 2.8},
@@ -1832,7 +1832,7 @@ class AutopilotRouterTests(unittest.TestCase):
                     "mode": {
                         "winning_option": "swarm",
                         "confidence": 0.52,
-                        "probabilities": {"swarm": 0.52, "plan": 0.41, "direct": 0.05, "grill": 0.02},
+                        "probabilities": {"swarm": 0.52, "plan": 0.41, "direct": 0.05, "boost": 0.02},
                     },
                     "needs_arena": {"noul": 0.2},
                     "complexity": {"score": 3.1},
@@ -1889,7 +1889,7 @@ class AutopilotRouterTests(unittest.TestCase):
 
             research_resp = {
                 "answers": {
-                    "mode": {"winning_option": "research", "confidence": 0.91},
+                    "mode": {"winning_option": "boost", "confidence": 0.91},
                     "needs_arena": {"noul": 0.1},
                     "complexity": {"score": 0.4},
                     "needs_clarification": {"noul": 0.1},
@@ -1910,7 +1910,7 @@ class AutopilotRouterTests(unittest.TestCase):
                     "mode": {
                         "winning_option": "swarm",
                         "confidence": 0.74,
-                        "probabilities": {"swarm": 0.74, "plan": 0.18, "direct": 0.06, "grill": 0.02},
+                        "probabilities": {"swarm": 0.74, "plan": 0.18, "direct": 0.06, "boost": 0.02},
                     },
                     "needs_arena": {"noul": 0.2},
                     "complexity": {"score": 2.5},
@@ -1968,7 +1968,8 @@ class AutopilotRouterTests(unittest.TestCase):
             )
             self.assertEqual(rc_err, 0)
             health_msg = out_err["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertIn("/compact", health_msg)
+            self.assertNotIn("/compact", health_msg)
+            self.assertIn("Error Loop", health_msg)
             self.assertIn("3", health_msg)
 
             tel_events = [
@@ -2031,7 +2032,7 @@ class AutopilotRouterTests(unittest.TestCase):
                     "mode": {
                         "winning_option": "swarm",
                         "confidence": 0.94,
-                        "probabilities": {"swarm": 0.94, "plan": 0.03, "direct": 0.02, "grill": 0.01},
+                        "probabilities": {"swarm": 0.94, "plan": 0.03, "direct": 0.02, "boost": 0.01},
                     },
                     "complexity": {"score": 3.4},
                     "needs_clarification": {"noul": 0.05},

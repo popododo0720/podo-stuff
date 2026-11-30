@@ -19,7 +19,7 @@ cd podo-stuff && ./install.sh
 
 ## What's Inside
 
-- **Autopilot Router (`PreInvocation`)** — routes each turn via `gemini-decision-1` into Antigravity-native workflows (`direct`, `plan`, `grill-me`, `boost`, `goal`, `teamwork`, `swarm`, `schedule`, `automation`, `browser`, `learn`, `plugin`), with per-turn dedup, complexity/ambiguity gating, session mode stickiness, optional `egm` Goldfish plan audits, and a 400K Context Rot (`/compact`) / 3x error-loop guard.
+- **Autopilot Router (`PreInvocation`)** — routes each turn via `gemini-decision-1` into Antigravity-native workflows (`direct`, `plan`, `grill-me`, `boost`, `goal`, `teamwork`, `swarm`, `schedule`, `automation`, `browser`, `learn`, `plugin`), with per-turn dedup, complexity/ambiguity gating, session mode stickiness, optional `egm` Goldfish plan audits, and a 3x error-loop guard (relying on Antigravity's native auto-compaction for context management).
 - **Native-First Phased Swarm (`/podo-swarm`)** — thin verification layer on top of native Antigravity `/swarm` (`channels`, `fork`, `narrator`, `monitor`, `#seq` refs), adding role-based model routing, dual-model Arena bake-offs, one context-isolated `interrogator` pass per phase, and 2x `[reject]` dynamic model escalation.
 - **3-Axis Verification Stack (`verify-stack` + `Stop`)** — deterministic comment/dead-code/codified checks plus conditional **Browser QA** (`browser` subagent + `chrome-devtools`), **TLA+ TLC** formal verification (`--run-tla`), and **Closed-Loop Learning** (`codify` / `evolve` + `/learn`).
 - **Offline Observability & Rule Evolution** — local JSONL telemetry, offline Gantt DAG dashboard (`podo-dag.html`), role-based token estimates, and `evolve` rule suggestions with no external services.

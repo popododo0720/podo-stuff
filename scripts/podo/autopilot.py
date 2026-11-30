@@ -37,7 +37,6 @@ DEFAULT_AUTOPILOT_CONFIG: dict[str, Any] = {
     "egm_plan_review": True,
     "show_banner": True,
     "timeout_s": 5,
-    "context_warn_tokens": 400000,
     "error_loop_threshold": 3,
 }
 
@@ -64,12 +63,6 @@ VALID_AUTOPILOT_MODES = {
     "browser",
     "learn",
     "plugin",
-}
-
-LEGACY_MODE_ALIASES: dict[str, str] = {
-    "clarify": "grill-me",
-    "grill": "boost",
-    "research": "boost",
 }
 
 AUTOPILOT_DECISION_QUESTIONS: dict[str, Any] = {
@@ -147,9 +140,6 @@ def get_autopilot_config(cfg: dict[str, Any]) -> dict[str, Any]:
             merged["show_banner"] = bool(raw["show_banner"])
         if isinstance(raw.get("timeout_s"), (int, float)) and raw["timeout_s"] > 0:
             merged["timeout_s"] = float(raw["timeout_s"])
-        context_warn = raw.get("context_warn_tokens")
-        if isinstance(context_warn, (int, float)) and not isinstance(context_warn, bool) and context_warn > 0:
-            merged["context_warn_tokens"] = int(context_warn)
         error_loop = raw.get("error_loop_threshold")
         if isinstance(error_loop, (int, float)) and not isinstance(error_loop, bool) and error_loop > 0:
             merged["error_loop_threshold"] = int(error_loop)
@@ -249,14 +239,12 @@ def inspect_transcript_for_autopilot(
 
 def inspect_session_health(
     transcript_path: Path | None,
-    context_warn_tokens: int = 400000,
     error_loop_threshold: int = 3,
 ) -> dict[str, Any]:
     """Scan transcript.jsonl for latest context token usage and trailing consecutive tool errors."""
     if transcript_path is None or not transcript_path.is_file():
         return {
             "context_tokens": 0,
-            "context_warning": False,
             "consecutive_errors": 0,
             "error_loop_warning": False,
         }
@@ -265,7 +253,6 @@ def inspect_session_health(
     except OSError:
         return {
             "context_tokens": 0,
-            "context_warning": False,
             "consecutive_errors": 0,
             "error_loop_warning": False,
         }
@@ -320,7 +307,6 @@ def inspect_session_health(
 
     return {
         "context_tokens": latest_tokens,
-        "context_warning": context_warn_tokens > 0 and latest_tokens >= context_warn_tokens,
         "consecutive_errors": trailing_errors,
         "error_loop_warning": error_loop_threshold > 0 and trailing_errors >= error_loop_threshold,
     }
@@ -328,24 +314,16 @@ def inspect_session_health(
 
 def build_session_health_directive(
     health: dict[str, Any],
-    context_warn_tokens: int = 400000,
     error_loop_threshold: int = 3,
 ) -> str:
-    """Build concise Context Rot and Error Loop guard directives when health thresholds are exceeded."""
-    parts: list[str] = []
-    if health.get("context_warning"):
-        tokens = int(health.get("context_tokens") or 0)
-        parts.append(
-            f"[Podo Health Guard · Context Rot] Session context reached {tokens:,} tokens "
-            f"(threshold={context_warn_tokens:,}, Context Rot risk). Keep responses concise and recommend `/compact` to the user."
-        )
-    if health.get("error_loop_warning"):
-        errors = int(health.get("consecutive_errors") or 0)
-        parts.append(
-            f"[Podo Health Guard · Error Loop] Detected {errors} consecutive tool errors "
-            f"(threshold={error_loop_threshold}, thrashing). Stop repeating the same failing approach; diagnose the root cause and switch strategy before retrying."
-        )
-    return "\n\n".join(parts)
+    """Build concise Error Loop guard directive when consecutive tool errors reach threshold."""
+    if not health.get("error_loop_warning"):
+        return ""
+    errors = int(health.get("consecutive_errors") or 0)
+    return (
+        f"[Podo Health Guard · Error Loop] Detected {errors} consecutive tool errors "
+        f"(threshold={error_loop_threshold}, thrashing). Stop repeating the same failing approach; diagnose the root cause and switch strategy before retrying."
+    )
 
 
 def attach_health_guard_to_payload(
@@ -410,7 +388,6 @@ def parse_decisions_response(data: dict[str, Any]) -> dict[str, Any] | None:
         if isinstance(probs_raw, dict) and probs_raw:
             winning = str(max(probs_raw.items(), key=lambda kv: float(kv[1] or 0.0))[0])
     mode = str(winning).strip().lower()
-    mode = LEGACY_MODE_ALIASES.get(mode, mode)
     if mode not in VALID_AUTOPILOT_MODES:
         return None
     confidence_raw = mode_ans.get("confidence")
@@ -957,33 +934,20 @@ def handle_hook_pre_invocation(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         if isinstance(transcript_raw, str) and transcript_raw.strip()
         else None
     )
-    context_warn_tokens = int(ap_cfg.get("context_warn_tokens", DEFAULT_AUTOPILOT_CONFIG["context_warn_tokens"]))
     error_loop_threshold = int(ap_cfg.get("error_loop_threshold", DEFAULT_AUTOPILOT_CONFIG["error_loop_threshold"]))
     health = inspect_session_health(
         transcript_path,
-        context_warn_tokens=context_warn_tokens,
         error_loop_threshold=error_loop_threshold,
     )
     health_directive = build_session_health_directive(
         health,
-        context_warn_tokens=context_warn_tokens,
         error_loop_threshold=error_loop_threshold,
     )
 
     inv_num = payload.get("invocationNum")
     if isinstance(inv_num, int) and inv_num > 1:
-        if health.get("error_loop_warning"):
-            loop_directive = build_session_health_directive(
-                {
-                    "context_tokens": health["context_tokens"],
-                    "context_warning": False,
-                    "consecutive_errors": health["consecutive_errors"],
-                    "error_loop_warning": True,
-                },
-                context_warn_tokens=context_warn_tokens,
-                error_loop_threshold=error_loop_threshold,
-            )
-            print(json.dumps(attach_health_guard_to_payload({}, loop_directive), ensure_ascii=False))
+        if health_directive:
+            print(json.dumps(attach_health_guard_to_payload({}, health_directive), ensure_ascii=False))
             return 0
         print("{}")
         return 0
@@ -1010,18 +974,8 @@ def handle_hook_pre_invocation(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
     prev_state = load_json_dict(state_path)
     turn_key = compute_turn_key(conv_id, cleaned_input, latest_user_step) if conv_id else ""
     if turn_key and prev_state.get("last_turn_key") == turn_key:
-        if health.get("error_loop_warning"):
-            loop_directive = build_session_health_directive(
-                {
-                    "context_tokens": health["context_tokens"],
-                    "context_warning": False,
-                    "consecutive_errors": health["consecutive_errors"],
-                    "error_loop_warning": True,
-                },
-                context_warn_tokens=context_warn_tokens,
-                error_loop_threshold=error_loop_threshold,
-            )
-            print(json.dumps(attach_health_guard_to_payload({}, loop_directive), ensure_ascii=False))
+        if health_directive:
+            print(json.dumps(attach_health_guard_to_payload({}, health_directive), ensure_ascii=False))
             return 0
         print("{}")
         return 0

@@ -48,9 +48,8 @@ Manage effective `podo-stuff` configuration dynamically using live Antigravity m
 
 - `autopilot.enabled`: Toggle the `PreInvocation` router (`true` / `false`, or `PODO_AUTOPILOT=off` per session).
 - `autopilot.model`: Decisions model ID (`gemini-decision-1` by default).
-- `autopilot.confidence_threshold`: Minimum confidence (`0.65`) required before injecting an Antigravity-aligned route (`plan`, `grill-me`, `boost`, `goal`, `teamwork`, `swarm`, `schedule`, `automation`, `browser`, `learn`, `plugin`; `direct` passes through silently, and `/compact` stays in the 400K Context Rot health guard).
+- `autopilot.confidence_threshold`: Minimum confidence (`0.65`) required before injecting an Antigravity-aligned route (`plan`, `grill-me`, `boost`, `goal`, `teamwork`, `swarm`, `schedule`, `automation`, `browser`, `learn`, `plugin`; `direct` passes through silently, while context compaction is handled natively by Antigravity).
 - `autopilot.arena_threshold`: Minimum `needs_arena` probability (`0.70`) to recommend dual-model Arena competition during auto-swarm.
-- `autopilot.context_warn_tokens`: Session context threshold (`400000` / 400K tokens) that triggers a Context Rot warning recommending `/compact`.
 - `autopilot.error_loop_threshold`: Trailing consecutive `ERROR` tool-step threshold (`3`) that triggers an error-loop warning to stop thrashing and switch strategy.
 - `autopilot.show_banner`: Instruct the assistant to display a concise one-line status banner at the top of its reply when auto-routing activates.
 - Credentials resolve automatically from `GEMINI_API_KEY`, `GOOGLE_API_KEY`, or `~/.config/gemini-api/config.yaml` (fails open silently if unset).
@@ -72,10 +71,10 @@ Manage effective `podo-stuff` configuration dynamically using live Antigravity m
      done
      python3 "$PODO_GUARD" config --show
      ```
-   - Read `roles`, `default_roles`, `gates` (`stop_hook_mode`, `dead_code_check`, `max_rejects_before_escalation`, `escalation_role`), `autopilot` (`enabled`, `context_warn_tokens`, `error_loop_threshold`), and `telemetry` (`role_avg_tokens`, `anomaly_thresholds`) dynamically from the JSON output.
+   - Read `roles`, `default_roles`, `gates` (`stop_hook_mode`, `dead_code_check`, `max_rejects_before_escalation`, `escalation_role`), `autopilot` (`enabled`, `error_loop_threshold`), and `telemetry` (`role_avg_tokens`, `anomaly_thresholds`) dynamically from the JSON output.
 3. **Present Routing, Gate & Telemetry Summary**:
    - Show the user a concise markdown table with each role (`scout`, `builder`, `arena_a`, `arena_b`, `interrogator`, `monitor`), its active model ID from `roles`, its default model ID from `default_roles`, its `telemetry.role_avg_tokens` baseline, and its live `quota_remaining` / reset window.
-   - Display `gates.stop_hook_mode` (`enforce`, `observe`, or `off`), `gates.dead_code_check`, `gates.max_rejects_before_escalation` / `gates.escalation_role`, `autopilot.context_warn_tokens`, `autopilot.error_loop_threshold`, `telemetry.enabled`, and `telemetry.anomaly_thresholds`.
+   - Display `gates.stop_hook_mode` (`enforce`, `observe`, or `off`), `gates.dead_code_check`, `gates.max_rejects_before_escalation` / `gates.escalation_role`, `autopilot.error_loop_threshold`, `telemetry.enabled`, and `telemetry.anomaly_thresholds`.
 4. **Apply Changes (When Requested)**:
    - Override any role ad hoc (writes to persistent user config in `$PLUGIN_DATA/podo-config.json` or `~/.config/podo-stuff/podo-config.json`; verify `<model_id>` exists in `swarm{action: "models", all: true}` first):
      ```bash

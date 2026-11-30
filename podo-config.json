@@ -46,7 +46,6 @@
     "complexity_min_for_swarm": 2.2,
     "clarification_threshold": 0.9,
     "boundary_plan_threshold": 0.75,
-    "context_warn_tokens": 400000,
     "error_loop_threshold": 3,
     "egm_plan_review": true,
     "show_banner": true,
