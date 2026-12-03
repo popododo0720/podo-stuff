@@ -58,12 +58,13 @@ VALID_AUTOPILOT_MODES = {
     "goal",
     "teamwork",
     "swarm",
-    "schedule",
-    "automation",
-    "browser",
-    "learn",
-    "plugin",
 }
+
+TRIVIAL_FAST_PATH_RE = re.compile(
+    r"^(?:hi|hey|hello|yo|ok|okay|k|kk|thx|thanks|ty|thank you|bye|good|nice|cool|yes|no|yep|nope|"
+    r"ㅎㅇ|하이|안녕|안녕하세요|ㅇㅋ|오키|굿|감사|감사합니다|고마워|고맙습니다|네|응|ㅇㅇ|ㄴㄴ|ㅋㅋ+|ㅎㅎ+)[!?.~\s]*$",
+    re.IGNORECASE,
+)
 
 AUTOPILOT_DECISION_QUESTIONS: dict[str, Any] = {
     "continues_previous_task": {
@@ -74,18 +75,13 @@ AUTOPILOT_DECISION_QUESTIONS: dict[str, Any] = {
         "type": "choice",
         "instructions": "First decide whether Current User Request continues/approves Recent Conversation or starts a new unrelated topic. If it is a new topic, ignore Recent Conversation and judge Current User Request alone. If it approves or continues a proposed plan/task (e.g., 'ㅇㅋ ㄱㄱ', 'go ahead'), judge mode based on the full agreed scope in Recent Conversation.",
         "criteria": {
-            "direct": "Normal conversation, conceptual question, explanation, quick lookup, status check, or small single-file edit.",
+            "direct": "Normal conversation, conceptual question, explanation, quick lookup, status check, small single-file edit, or straightforward native tool request (browser check, timer/schedule, plugin lookup, preference note).",
             "plan": "Architecture design, system trade-off analysis, or step-by-step planning requested before writing code (/plan).",
             "grill-me": "Underspecified or ambiguous goals where the assistant should ask focused questions one by one to lock down design decisions before coding (/grill-me).",
             "boost": "Complex debugging, adversarial security or concurrency audit, deep multi-source research, or rigorous multi-perspective verification (/boost).",
             "goal": "Long-running, overnight, or exhaustive autonomous objective that must persist until every acceptance criterion is verified end-to-end (/goal).",
             "teamwork": "Large multi-track project that benefits from a team of autonomous specialist agents working across independent tracks (/teamwork).",
             "swarm": "Multi-module parallel implementation, feature build, or refactoring across disjoint files suited for shared-board parallel swarm workers (including approving a multi-item plan to start building) (/swarm).",
-            "schedule": "Setting up a one-shot timer or recurring cron schedule to run a prompt or check periodically (/schedule).",
-            "automation": "Interactively designing and configuring a scheduled background automation workflow such as daily digests or recurring reports (/automation).",
-            "browser": "Live web browsing, UI verification, clicking, filling forms, inspecting rendered pages, or testing a web app in Chrome (/browser).",
-            "learn": "Persisting user corrections, coding conventions, environment setups, or recurring mistake guardrails so future sessions remember them (/learn).",
-            "plugin": "Installing, enabling, disabling, browsing, configuring, or authoring Antigravity plugins (/plugin).",
         },
     },
     "needs_arena": {
@@ -673,44 +669,6 @@ def evaluate_autopilot_decision_detailed(
                 "and gate integration with `podo-guard.py verify-stack` (Browser QA, TLA+, Learn Loop). Recommend `/teamwork` for full native team orchestration."
             )
             effective_mode = "teamwork"
-        elif mode == "schedule":
-            banner = f"⏰ **[Podo Autopilot · Schedule]** 타이머·크론 스케줄 모드로 전환합니다. *(신뢰도 {conf_pct} · `/schedule`)*"
-            directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as SCHEDULE (confidence={conf_pct}). "
-                "Use the native `schedule` tool (`DurationSeconds` for one-shot timers or `CronExpression` for recurring jobs; `IsDaemon=true` for standing schedules) "
-                "and mention `/schedule` as a quick shortcut."
-            )
-            effective_mode = "schedule"
-        elif mode == "automation":
-            banner = f"⚙️ **[Podo Autopilot · Automation]** 백그라운드 자동화 설계 모드로 전환합니다. *(신뢰도 {conf_pct} · `/automation`)*"
-            directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as AUTOMATION (confidence={conf_pct}). "
-                "Read the built-in `automation` skill (`SKILL.md`) first and interactively design the recurring background automation workflow."
-            )
-            effective_mode = "automation"
-        elif mode == "browser":
-            banner = f"🌐 **[Podo Autopilot · Browser]** 라이브 브라우저 검증·조작 모드로 전환합니다. *(신뢰도 {conf_pct} · `/browser`)*"
-            directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as BROWSER (confidence={conf_pct}). "
-                "Delegate live web inspection, UI interaction, and end-to-end visual verification directly to the `browser` subagent "
-                "(`invoke_subagent` with `TypeName='browser'`), and load `chrome-devtools` or `a11y-debugging` skills when debugging DOM, console, or network issues."
-            )
-            effective_mode = "browser"
-        elif mode == "learn":
-            banner = f"🧠 **[Podo Autopilot · Learn]** 교정 사항 영구 반영·규칙화 모드로 전환합니다. *(신뢰도 {conf_pct} · `/learn`)*"
-            directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as LEARN (confidence={conf_pct}). "
-                "For mechanical code defects, encode permanent checks with `podo-guard.py codify` (and review `podo-guard.py evolve`). "
-                "For workflow, style, or environment preferences, summarize the exact durable rule and recommend the user run `/learn` to persist it across sessions."
-            )
-            effective_mode = "learn"
-        elif mode == "plugin":
-            banner = f"🧩 **[Podo Autopilot · Plugin]** 플러그인 관리·제작 모드로 전환합니다. *(신뢰도 {conf_pct} · `/plugin`)*"
-            directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as PLUGIN (confidence={conf_pct}). "
-                "Read the built-in `plugin` skill (`SKILL.md`) and use `search_marketplace` when discovering marketplace plugins. Mention `/plugin` as a UI shortcut."
-            )
-            effective_mode = "plugin"
         else:
             banner = f"🏗️ **[Podo Autopilot · Plan]** 구현 전 아키텍처·단계별 설계 모드로 전환합니다. *(신뢰도 {conf_pct}{egm_note} · `/plan`)*"
             directive = (
@@ -884,6 +842,19 @@ def emit_autopilot_error_telemetry(
         return False
 
 
+def is_trivial_fast_path_input(
+    cleaned_input: str,
+    previous_mode: str = "",
+    recent_ctx: str = "",
+) -> bool:
+    """Skip Decisions API network latency for trivial standalone greetings or acks with no prior context."""
+    if previous_mode or recent_ctx:
+        return False
+    if len(cleaned_input) > 20:
+        return False
+    return bool(TRIVIAL_FAST_PATH_RE.match(cleaned_input))
+
+
 def build_router_prompt(
     cleaned_input: str,
     recent_ctx: str = "",
@@ -980,6 +951,14 @@ def handle_hook_pre_invocation(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         print("{}")
         return 0
 
+    previous_mode = str(prev_state.get("active_mode") or "").strip().lower()
+    if is_trivial_fast_path_input(cleaned_input, previous_mode=previous_mode, recent_ctx=recent_ctx):
+        if health_directive:
+            print(json.dumps(attach_health_guard_to_payload({}, health_directive), ensure_ascii=False))
+            return 0
+        print("{}")
+        return 0
+
     api_key = resolve_gemini_api_key()
     if not api_key:
         if health_directive:
@@ -988,7 +967,6 @@ def handle_hook_pre_invocation(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         print("{}")
         return 0
 
-    previous_mode = str(prev_state.get("active_mode") or "").strip().lower()
     prompt_text = build_router_prompt(
         cleaned_input,
         recent_ctx=recent_ctx,

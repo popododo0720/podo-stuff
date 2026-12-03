@@ -32,6 +32,7 @@ When running inside a two-phase Plan Mode turn:
 ## Step 0: Resolve `podo-guard.py` & Load Active Role Models
 
 ```bash
+# POSIX shell
 PODO_GUARD=""
 for candidate in \
   "${PLUGIN_ROOT}/scripts/podo-guard.py" \
@@ -42,6 +43,12 @@ for candidate in \
 done
 python3 "$PODO_GUARD" config --show
 BASE_SHA="$(git rev-parse HEAD)"
+```
+```powershell
+# Windows PowerShell
+$PODO_GUARD = @("$env:PLUGIN_ROOT\scripts\podo-guard.py", "$HOME\.gemini\config\plugins\podo-stuff\scripts\podo-guard.py", ".\scripts\podo-guard.py") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+python3 $PODO_GUARD config --show
+$BASE_SHA = (git rev-parse HEAD).Trim()
 ```
 
 Resolve worker models strictly from `roles` (`scout`, `builder`, `arena_a`, `arena_b`, `interrogator`, `monitor`) and escalation config from `gates`. Pass both `BASE_SHA` and `PODO_GUARD` explicitly in every worker brief.
@@ -82,12 +89,12 @@ Add **one** `interrogator` (`model: <roles.interrogator>`, `workspace: "inherit"
 1. **Deterministic Diff & Structural Check**:
    ```bash
    python3 "$PODO_GUARD" check --repo <workspace> --base <BASE_SHA> --phase phase-N --worker interrogator --role interrogator --run-verify
-   python3 "$PODO_GUARD" verify-stack --repo <workspace> --base <BASE_SHA> --run-tla --json
+   python3 "$PODO_GUARD" verify-stack --repo <workspace> --base <BASE_SHA> --run-tla --run-e2e --json
    ```
-2. **Axis 1 — Browser QA (Conditional on UI Changes)**:
-   - Whenever `verify-stack` reports `browser_qa.required == true` (frontend/HTML/CSS/JSX/TSX/client edits), start the local dev server and invoke the **`browser` subagent** (`invoke_subagent{TypeName: "browser"}`, plus `chrome-devtools` / `a11y-debugging` as needed) to verify live rendering, interactive user flows, console errors, and network requests before approving the phase.
-3. **Axis 2 — TLA+ Formal Verification (Conditional on Stateful/Concurrency Changes)**:
-   - Whenever `verify-stack` reports `tla_plus.required == true` (`.tla` specs exist or locks/queues/retries/state-machines changed), verify TLC model checks pass (`--run-tla`). If stateful code changed without a spec, require a `specs/<module>.tla` specification or deterministic property test for safety/liveness invariants.
+2. **Axis 1 — Browser QA & Agentic E2E (`e2e`, Conditional on UI / E2E Changes)**:
+   - Whenever `verify-stack` reports `browser_qa.required == true` (frontend/HTML/CSS/JSX/TSX/client edits) or an `e2e` suite (`e2e.config.*` / `*.e2e.*`) exists, run `npx e2e run` (`--run-e2e`, or `--e2e-strict-cache` for deterministic replay) and verify live rendering, interactive user flows, console errors, and network requests using `e2e mcp` or the **`browser` subagent** (`invoke_subagent{TypeName: "browser"}`, plus `chrome-devtools` / `a11y-debugging` as needed) before approving the phase.
+3. **Axis 2 — TLA+ Formal Verification (`everystate`, Conditional on Stateful/Concurrency Changes)**:
+   - Whenever `verify-stack` reports `tla_plus.required == true` (`.tla` specs exist or backend locks/queues/retries/state-machines changed), verify `everystate` model checks pass (`--run-tla`, runs `everystate -json -workers auto` natively in Rust without Java; falls back to TLC if `everystate` is absent). If stateful code changed without a spec, require a `specs/<module>.tla` + `.cfg` specification (or `everystate conform` trace check / deterministic property test) for safety/liveness invariants.
 4. **Axis 3 — Closed-Loop Learning (`codify` + `/learn`)**:
    - On any `[reject]`, require a permanent structural guardrail (type/API boundary, `podo-guard.py codify`, CI linter, or `specs/*.tla`) — never prose-only reminders.
    - At completion, inspect `learn_loop` from `verify-stack` / `evolve`: `codify` recurring code defects and recommend `/learn` to the user for recurring workflow or preference corrections.

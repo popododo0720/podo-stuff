@@ -52,10 +52,12 @@ from podo.common import (
 )
 from podo.verify import (
     build_verification_stack_plan,
+    detect_e2e_suite,
     detect_frontend_changes,
     detect_stateful_changes,
     detect_tla_specs,
     format_verification_stack_report,
+    run_e2e_checks,
     run_tla_checks,
 )
 
@@ -72,10 +74,12 @@ __all__ = [
     "get_autopilot_config",
     "handle_hook_pre_invocation",
     "build_verification_stack_plan",
+    "detect_e2e_suite",
     "detect_frontend_changes",
     "detect_stateful_changes",
     "detect_tla_specs",
     "format_verification_stack_report",
+    "run_e2e_checks",
     "run_tla_checks",
     "is_checks_file_trusted",
     "is_telemetry_enabled",
@@ -1126,6 +1130,8 @@ def collect_git_added_lines(
             ["git", "-C", str(repo), "rev-parse", "--verify", f"{base_ref}^{{commit}}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         if verify_proc.returncode != 0:
             if errors is not None:
@@ -1135,6 +1141,8 @@ def collect_git_added_lines(
             ["git", "-C", str(repo), "merge-base", base_ref, "HEAD"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         diff_target = mb_proc.stdout.strip() if mb_proc.returncode == 0 and mb_proc.stdout.strip() else base_ref
         diff_cmd = ["git", "-C", str(repo), "diff", diff_target, "--unified=0", "--no-color"]
@@ -1144,6 +1152,8 @@ def collect_git_added_lines(
                 ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
             ).returncode
             == 0
         )
@@ -1153,7 +1163,7 @@ def collect_git_added_lines(
             else ["git", "-C", str(repo), "diff", "--cached", "--unified=0", "--no-color"]
         )
 
-    diff_proc = subprocess.run(diff_cmd, capture_output=True, text=True)
+    diff_proc = subprocess.run(diff_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if diff_proc.returncode != 0:
         if base_ref and errors is not None:
             errors.append(f"[GIT-BASE] invalid base ref '{base_ref}' (git diff exited {diff_proc.returncode})")
@@ -1164,6 +1174,8 @@ def collect_git_added_lines(
         ["git", "-C", str(repo), "ls-files", "--others", "--exclude-standard"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if untracked_proc.returncode == 0:
         for rel in untracked_proc.stdout.splitlines():
@@ -1364,6 +1376,8 @@ def run_codified_checks(
                     cwd=str(repo),
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=effective_timeout,
                 )
             except subprocess.TimeoutExpired:
@@ -1392,6 +1406,8 @@ def run_verify_script(repo: Path) -> list[str]:
         cwd=str(repo),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode != 0:
         output = (proc.stdout + "\n" + proc.stderr).strip()
@@ -2190,6 +2206,9 @@ def cmd_verify_stack(args: argparse.Namespace) -> int:
         changed_files,
         run_tla=bool(args.run_tla),
         tla_strict=bool(args.tla_strict),
+        run_e2e=bool(getattr(args, "run_e2e", False)),
+        e2e_strict=bool(getattr(args, "e2e_strict", False)),
+        e2e_strict_cache=bool(getattr(args, "e2e_strict_cache", False)),
         evolve_report=evolve_report,
     )
     if args.json:
@@ -3545,7 +3564,9 @@ def cmd_config(args: argparse.Namespace) -> int:
         save_config(cfg, write_path)
 
     if args.show or not changed:
-        print(json.dumps(cfg, indent=2, ensure_ascii=False))
+        display_cfg = dict(cfg)
+        display_cfg["autopilot_api_key_ready"] = bool(resolve_gemini_api_key())
+        print(json.dumps(display_cfg, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -3564,11 +3585,46 @@ def unquote_tool_arg(value: Any) -> str:
     return text
 
 
-def inspect_turn_transcript(transcript_path: Path, repo: Path) -> tuple[bool, bool, set[str]] | None:
-    """Inspect transcript entries after the last USER_INPUT step.
+def find_git_root(path: Path) -> Path | None:
+    """Walk upward from a file or directory to locate its enclosing git repository root."""
+    try:
+        current = path.resolve()
+    except OSError:
+        return None
+    if current.is_file():
+        current = current.parent
+    for candidate in (current, *current.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
 
-    Returns (saw_file_edit, saw_run_command, edited_repo_rel_paths), or None if unreadable.
-    """
+
+def discover_nested_git_repos(root: Path, max_depth: int = 2) -> list[Path]:
+    """Discover child git repositories under a multi-repo workspace directory up to max_depth."""
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    root_resolved = root.resolve()
+    root_depth = len(root_resolved.parts)
+    for dirpath, dirnames, _ in os.walk(root_resolved):
+        current = Path(dirpath)
+        depth = len(current.parts) - root_depth
+        if depth > 0 and (current / ".git").exists():
+            found.append(current)
+            dirnames[:] = []
+            continue
+        if depth >= max_depth:
+            dirnames[:] = []
+            continue
+        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS and not d.startswith("."))
+    return sorted(set(found))
+
+
+def inspect_turn_transcript_detailed(
+    transcript_path: Path,
+    repo: Path,
+) -> tuple[bool, bool, set[str], list[Path]] | None:
+    """Inspect transcript entries after the last USER_INPUT step, preserving absolute edited paths."""
     if not transcript_path.is_file():
         return None
     try:
@@ -3597,6 +3653,7 @@ def inspect_turn_transcript(transcript_path: Path, repo: Path) -> tuple[bool, bo
     saw_file_edit = False
     saw_run_command = False
     edited_files: set[str] = set()
+    edited_abs_paths: list[Path] = []
 
     for entry in turn_entries:
         tool_calls = entry.get("tool_calls")
@@ -3614,11 +3671,27 @@ def inspect_turn_transcript(transcript_path: Path, repo: Path) -> tuple[bool, bo
                 for key in ("Path", "path", "file_path", "TargetFile", "target_file"):
                     if key in raw_args:
                         decoded = unquote_tool_arg(raw_args[key])
+                        if decoded:
+                            candidate = Path(decoded)
+                            resolved = candidate.resolve() if candidate.is_absolute() else (repo / candidate).resolve()
+                            edited_abs_paths.append(resolved)
                         norm = normalize_rel_path(decoded, repo)
                         if norm:
                             edited_files.add(norm)
                         break
 
+    return saw_file_edit, saw_run_command, edited_files, edited_abs_paths
+
+
+def inspect_turn_transcript(transcript_path: Path, repo: Path) -> tuple[bool, bool, set[str]] | None:
+    """Inspect transcript entries after the last USER_INPUT step.
+
+    Returns (saw_file_edit, saw_run_command, edited_repo_rel_paths), or None if unreadable.
+    """
+    detailed = inspect_turn_transcript_detailed(transcript_path, repo)
+    if detailed is None:
+        return None
+    saw_file_edit, saw_run_command, edited_files, _ = detailed
     return saw_file_edit, saw_run_command, edited_files
 
 
@@ -4150,6 +4223,8 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         return 0
 
     file_filter: set[str] | None = None
+    edited_abs_paths: list[Path] = []
+    saw_run_command = False
     run_code_gates = True
     false_swarm_violation: str | None = None
     transcript_raw = payload.get("transcriptPath") or payload.get("transcript_path")
@@ -4160,21 +4235,21 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
     )
     if transcript_path is not None:
         false_swarm_violation = detect_false_swarm_banner(transcript_path)
-        turn_info = inspect_turn_transcript(transcript_path, repo)
+        turn_info = inspect_turn_transcript_detailed(transcript_path, repo)
         if turn_info is not None:
-            saw_file_edit, saw_run_command, edited_files = turn_info
+            saw_file_edit, saw_run_command, edited_files, edited_abs_paths = turn_info
             if not saw_file_edit and not saw_run_command:
                 run_code_gates = False
                 if not false_swarm_violation:
                     print("{}")
                     return 0
             elif saw_file_edit and not saw_run_command:
-                if not edited_files:
+                if not edited_files and not edited_abs_paths:
                     run_code_gates = False
                     if not false_swarm_violation:
                         print("{}")
                         return 0
-                else:
+                elif edited_files:
                     file_filter = edited_files
 
     allow_tags = get_allow_tags(cfg)
@@ -4185,15 +4260,39 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
     if false_swarm_violation:
         violations.append(false_swarm_violation)
     if run_code_gates:
-        violations.extend(
-            run_comment_and_dead_code_gates(
-                repo,
-                allow_tags,
-                file_filter=file_filter,
-                dead_code_enabled=dead_code_enabled,
+        target_repos: list[tuple[Path, set[str] | None]] = []
+        if (repo / ".git").exists():
+            target_repos.append((repo, file_filter))
+        else:
+            grouped: dict[Path, set[str]] = {}
+            for abs_path in edited_abs_paths:
+                nested_root = find_git_root(abs_path)
+                if nested_root is None:
+                    continue
+                rel_in_nested = normalize_rel_path(str(abs_path), nested_root)
+                if rel_in_nested:
+                    grouped.setdefault(nested_root, set()).add(rel_in_nested)
+            if grouped:
+                for nested_root, nested_files in sorted(grouped.items()):
+                    target_repos.append((nested_root, None if saw_run_command else nested_files))
+            elif saw_run_command or transcript_path is None:
+                for nested_root in discover_nested_git_repos(repo):
+                    target_repos.append((nested_root, None))
+            else:
+                target_repos.append((repo, file_filter))
+
+        for target_repo, target_filter in target_repos:
+            violations.extend(
+                run_comment_and_dead_code_gates(
+                    target_repo,
+                    allow_tags,
+                    file_filter=target_filter,
+                    dead_code_enabled=dead_code_enabled,
+                )
             )
-        )
-        violations.extend(run_codified_checks(repo, cmd_timeout=8, deadline=deadline, file_filter=file_filter))
+            violations.extend(
+                run_codified_checks(target_repo, cmd_timeout=8, deadline=deadline, file_filter=target_filter)
+            )
 
     conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
     artifact_raw = payload.get("artifactDirectoryPath") or payload.get("artifact_directory_path") or ""
@@ -4295,13 +4394,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_vstack = sub.add_parser(
         "verify-stack",
-        help="Evaluate 3-axis Verification Stack (Browser QA, TLA+ TLC, Closed-Loop Learning)",
+        help="Evaluate 3-axis Verification Stack (Browser QA / e2e, TLA+ everystate, Closed-Loop Learning)",
     )
     p_vstack.add_argument("--repo", default=".", help="Repository path to inspect")
     p_vstack.add_argument("--base", help="Git base ref for detecting changed files")
     p_vstack.add_argument("--files", help="Comma-separated repo-relative paths to evaluate")
-    p_vstack.add_argument("--run-tla", action="store_true", help="Execute TLC on discovered .tla specs")
-    p_vstack.add_argument("--tla-strict", action="store_true", help="Fail if .tla specs exist but TLC is missing")
+    p_vstack.add_argument("--run-tla", action="store_true", help="Execute everystate (or TLC fallback) on discovered .tla specs")
+    p_vstack.add_argument("--tla-strict", action="store_true", help="Fail if .tla specs exist but no TLA+ checker is installed")
+    p_vstack.add_argument("--run-e2e", action="store_true", help="Execute e2e-inc/e2e test suite when configured in the repo")
+    p_vstack.add_argument("--e2e-strict", action="store_true", help="Fail if e2e suite exists but e2e CLI is missing")
+    p_vstack.add_argument("--e2e-strict-cache", action="store_true", help="Pass --strict-cache to `e2e run` for deterministic CI replay")
     p_vstack.add_argument("--telemetry-file", help="Optional JSONL telemetry log path for learn-loop evolution")
     p_vstack.add_argument("--json", action="store_true", help="Output Verification Stack plan as JSON")
 
@@ -4382,8 +4484,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def configure_utf8_stdio() -> None:
+    """Force UTF-8 stdio streams on Windows consoles to prevent CP949 JSON crashes."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main() -> int:
     """Entry point for CLI and lifecycle hook invocations."""
+    configure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args()
 

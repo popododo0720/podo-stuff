@@ -14,14 +14,14 @@ Or from a local checkout:
 
 ```bash
 git clone https://github.com/popododo0720/podo-stuff
-cd podo-stuff && ./install.sh
+cd podo-stuff && python3 install.py   # cross-platform (or ./install.sh on Unix)
 ```
 
 ## What's Inside
 
-- **Autopilot Router (`PreInvocation`)** — routes each turn via `gemini-decision-1` into Antigravity-native workflows (`direct`, `plan`, `grill-me`, `boost`, `goal`, `teamwork`, `swarm`, `schedule`, `automation`, `browser`, `learn`, `plugin`), with per-turn dedup, complexity/ambiguity gating, session mode stickiness, optional `egm` Goldfish plan audits, and a 3x error-loop guard (relying on Antigravity's native auto-compaction for context management).
+- **Autopilot Router (`PreInvocation`)** — routes each turn via `gemini-decision-1` into the 7 core engineering workflows (`direct`, `plan`, `grill-me`, `boost`, `goal`, `teamwork`, `swarm`), with trivial-greeting fast-path skip, per-turn dedup, complexity/ambiguity gating, session mode stickiness, optional `egm` Goldfish plan audits, and a 3x error-loop guard (leaving native tool tasks like browsing/scheduling/plugins and context compaction to Antigravity).
 - **Native-First Phased Swarm (`/podo-swarm`)** — thin verification layer on top of native Antigravity `/swarm` (`channels`, `fork`, `narrator`, `monitor`, `#seq` refs), adding role-based model routing, dual-model Arena bake-offs, one context-isolated `interrogator` pass per phase, and 2x `[reject]` dynamic model escalation.
-- **3-Axis Verification Stack (`verify-stack` + `Stop`)** — deterministic comment/dead-code/codified checks plus conditional **Browser QA** (`browser` subagent + `chrome-devtools`), **TLA+ TLC** formal verification (`--run-tla`), and **Closed-Loop Learning** (`codify` / `evolve` + `/learn`).
+- **3-Axis Verification Stack (`verify-stack` + `Stop`)** — deterministic comment/dead-code/codified checks plus conditional **Browser QA / Agentic E2E** ([`e2e-inc/e2e`](https://github.com/e2e-inc/e2e) via `--run-e2e` + `browser` subagent / `chrome-devtools`), **TLA+ Formal Verification** ([`everystate`](https://github.com/mattzcarey/everystate) Rust model checker via `--run-tla`, no Java needed, TLC fallback), and **Closed-Loop Learning** (`codify` / `evolve` + `/learn`).
 - **Offline Observability & Rule Evolution** — local JSONL telemetry, offline Gantt DAG dashboard (`podo-dag.html`), role-based token estimates, and `evolve` rule suggestions with no external services.
 
 ## Usage

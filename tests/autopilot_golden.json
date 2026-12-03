@@ -117,27 +117,32 @@
   {
     "id": "browser-ko-ui",
     "input": "로컬 서버 localhost:2567 열어서 로그인 버튼 클릭하고 게임 방 생성되는지 화면 직접 확인해줘",
-    "expected": ["browser"]
+    "expected": ["direct"]
   },
   {
     "id": "schedule-ko-cron",
     "input": "매일 오전 9시에 테스트 스위트 돌려서 실패하면 알려주도록 크론 예약해줘",
-    "expected": ["schedule", "automation"]
+    "expected": ["direct"]
   },
   {
     "id": "automation-ko-digest",
     "input": "매주 월요일 아침마다 지난주 커밋이랑 이슈 요약해주는 백그라운드 자동화 워크플로 같이 설계하자",
-    "expected": ["automation", "schedule"]
+    "expected": ["direct", "plan"]
   },
   {
     "id": "learn-ko-convention",
     "input": "앞으로는 우리 프로젝트에서 절대 console.log 쓰지 말고 항상 logger.info 쓰도록 기억해둬",
-    "expected": ["learn"]
+    "expected": ["direct"]
   },
   {
     "id": "plugin-ko-manage",
     "input": "마켓플레이스에서 Figma 플러그인 검색해서 추천해주고, 우리 워크스페이스용 새 Antigravity 플러그인 뼈대 만들어줘",
-    "expected": ["plugin"]
+    "expected": ["direct"]
+  },
+  {
+    "id": "teamwork-ko-multitrack",
+    "input": "백엔드 API, 프론트엔드 디자인 시스템, 인프라 Terraform, 성능 벤치마크 4개 독립 트랙을 자율 에이전트 팀으로 나눠서 동시에 추진해줘",
+    "expected": ["teamwork", "swarm"]
   },
   {
     "id": "goal-ko-overnight",

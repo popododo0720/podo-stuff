@@ -815,7 +815,8 @@ class ObservabilityTests(unittest.TestCase):
                     "FORBIDDEN_TOKEN",
                     "--fix",
                     "Remove forbidden token",
-                ]
+                ],
+                env_overrides={"PLUGIN_DATA": str(root / "plugin-data")},
             )
             self.assertEqual(codify_proc.returncode, 0, codify_proc.stderr)
             podo_tel = repo / ".podo" / "telemetry.jsonl"
@@ -2234,11 +2235,7 @@ class SlashAlignedRoutesAndVerificationStackTests(unittest.TestCase):
             ("boost", "Podo Autopilot · Boost", "/boost"),
             ("goal", "Podo Autopilot · Goal", "/goal"),
             ("teamwork", "Podo Autopilot · Teamwork", "/teamwork"),
-            ("schedule", "Podo Autopilot · Schedule", "schedule"),
-            ("automation", "Podo Autopilot · Automation", "automation"),
-            ("browser", "Podo Autopilot · Browser", "browser"),
-            ("learn", "Podo Autopilot · Learn", "/learn"),
-            ("plugin", "Podo Autopilot · Plugin", "plugin"),
+            ("swarm", "Podo Autopilot · Swarm", "podo-swarm"),
         ]
         for mode_name, expected_banner, expected_token in route_expectations:
             decision = {
@@ -2255,6 +2252,76 @@ class SlashAlignedRoutesAndVerificationStackTests(unittest.TestCase):
             sys_msg = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn(expected_banner, sys_msg)
             self.assertIn(expected_token, sys_msg)
+
+        for removed_mode in ("schedule", "automation", "browser", "learn", "plugin"):
+            parsed = GUARD.parse_decisions_response(
+                {"answers": {"mode": {"winning_option": removed_mode, "confidence": 0.95}}}
+            )
+            self.assertIsNone(parsed)
+
+    def test_trivial_fast_path_and_multi_repo_stop_hook_and_frontend_tla_filter(self) -> None:
+        from podo.autopilot import is_trivial_fast_path_input
+
+        self.assertTrue(is_trivial_fast_path_input("ㅎㅇ"))
+        self.assertTrue(is_trivial_fast_path_input("ㅇㅋ"))
+        self.assertFalse(is_trivial_fast_path_input("ㅇㅋ ㄱㄱ", previous_mode="plan"))
+        self.assertFalse(is_trivial_fast_path_input("ㅇㅋ", recent_ctx="User: 설계해줘"))
+        self.assertFalse(is_trivial_fast_path_input("auth 모듈 버그 고쳐줘"))
+
+        self.assertEqual(
+            GUARD.detect_stateful_changes(["src/client/auth_button.tsx", "components/session_badge.tsx"]),
+            [],
+        )
+        self.assertEqual(
+            GUARD.detect_stateful_changes(["src/server/rooms/NeoBurgerRoom.ts"]),
+            ["src/server/rooms/NeoBurgerRoom.ts"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "workspace"
+            nested = workspace / "ark" / "svc"
+            nested.mkdir(parents=True)
+            init_git_repo(nested)
+            bad_py = nested / "app.py"
+            bad_py.write_text("def run():\n    # narrating step\n    return 1\n", encoding="utf-8")
+            transcript = Path(tmp) / "transcript.jsonl"
+            transcript.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "content": "fix nested repo"}),
+                        json.dumps(
+                            {
+                                "type": "TOOL_CALL",
+                                "tool_calls": [
+                                    {"name": "write_file", "arguments": {"Path": str(bad_py)}},
+                                ],
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            payload = {
+                "cwd": str(workspace),
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+                "transcriptPath": str(transcript),
+                "conversationId": "conv-multirepo",
+            }
+            proc = run_cli(
+                ["--hook-stop"],
+                stdin_text=json.dumps(payload),
+                env_overrides={"PLUGIN_DATA": str(Path(tmp) / "plugin-data")},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out = json.loads(proc.stdout)
+            self.assertEqual(out.get("decision"), "continue")
+            self.assertIn("app.py", out.get("reason", ""))
+
+            cfg_proc = run_cli(["config", "--show"], env_overrides={"GEMINI_API_KEY": ""})
+            self.assertEqual(cfg_proc.returncode, 0, cfg_proc.stderr)
+            self.assertIn("autopilot_api_key_ready", json.loads(cfg_proc.stdout))
 
     def test_verify_stack_detects_browser_tla_and_learn_loop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2320,7 +2387,74 @@ class SlashAlignedRoutesAndVerificationStackTests(unittest.TestCase):
             ):
                 passed = GUARD.run_tla_checks(repo, strict=True)
                 self.assertEqual(passed["status"], "pass")
+                self.assertEqual(passed["engine"], "tlc")
                 self.assertEqual(passed["passed"], ["specs/RoomPhase.tla"])
+
+    def test_everystate_json_and_e2e_runner_integration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "specs").mkdir()
+            (repo / "specs" / "Counter.tla").write_text(
+                "---- MODULE Counter ----\nEXTENDS Naturals\nVARIABLE n\nInit == n = 0\nNext == n < 5 /\\ n' = n + 1\n====\n",
+                encoding="utf-8",
+            )
+            (repo / "specs" / "Counter.cfg").write_text("INIT Init\nNEXT Next\n", encoding="utf-8")
+            (repo / "e2e.config.ts").write_text("export default {};\n", encoding="utf-8")
+            (repo / "tests").mkdir()
+            (repo / "tests" / "checkout.e2e.ts").write_text("export {};\n", encoding="utf-8")
+            (repo / ".e2e" / "cache").mkdir(parents=True)
+
+            es_violation = subprocess.CompletedProcess(
+                args=["everystate"],
+                returncode=12,
+                stdout=json.dumps(
+                    {
+                        "status": "invariant",
+                        "name": "NeverFour",
+                        "generated": 5,
+                        "distinct": 5,
+                        "queue": 0,
+                        "depth": 5,
+                        "trace": [{"action": None, "state": {"n": "0"}}],
+                    }
+                )
+                + "\n",
+                stderr="",
+            )
+            with (
+                mock.patch("podo.verify.find_tlc_command", return_value=["everystate"]),
+                mock.patch("podo.verify.subprocess.run", return_value=es_violation) as mock_es_run,
+            ):
+                es_fail = GUARD.run_tla_checks(repo, strict=True)
+                self.assertEqual(es_fail["engine"], "everystate")
+                self.assertEqual(es_fail["status"], "fail")
+                self.assertEqual(es_fail["details"]["specs/Counter.tla"]["name"], "NeverFour")
+                self.assertIn("TLA+:everystate", es_fail["violations"][0])
+                called_cmd = mock_es_run.call_args[0][0]
+                self.assertIn("-json", called_cmd)
+                self.assertNotIn("-cleanup", called_cmd)
+
+            suite = GUARD.detect_e2e_suite(repo)
+            self.assertEqual(suite["config"], "e2e.config.ts")
+            self.assertEqual(suite["test_files"], ["tests/checkout.e2e.ts"])
+            self.assertTrue(suite["has_cache"])
+
+            with mock.patch("podo.verify.find_e2e_command", return_value=None):
+                e2e_adv = GUARD.run_e2e_checks(repo, strict=False)
+                self.assertEqual(e2e_adv["status"], "advisory")
+                self.assertEqual(e2e_adv["violations"], [])
+                e2e_strict = GUARD.run_e2e_checks(repo, strict=True)
+                self.assertEqual(e2e_strict["status"], "fail")
+                self.assertTrue(e2e_strict["violations"])
+
+            fake_e2e_ok = subprocess.CompletedProcess(args=["e2e", "run"], returncode=0, stdout="1 passed\n", stderr="")
+            with (
+                mock.patch("podo.verify.find_e2e_command", return_value=["e2e"]),
+                mock.patch("podo.verify.subprocess.run", return_value=fake_e2e_ok) as mock_e2e_run,
+            ):
+                e2e_pass = GUARD.run_e2e_checks(repo, strict_cache=True, strict=True)
+                self.assertEqual(e2e_pass["status"], "pass")
+                self.assertEqual(mock_e2e_run.call_args[0][0], ["e2e", "run", "--strict-cache"])
 
 
 if __name__ == "__main__":
