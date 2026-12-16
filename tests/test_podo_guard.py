@@ -2457,5 +2457,366 @@ class SlashAlignedRoutesAndVerificationStackTests(unittest.TestCase):
                 self.assertEqual(mock_e2e_run.call_args[0][0], ["e2e", "run", "--strict-cache"])
 
 
+class Decision2AndHarnessHardeningTests(unittest.TestCase):
+    """Verify gemini-decision-2 upgrade, diff-scoped dead code, anti-tamper, write-scope, fallback chains, doctor, and pr-receipt."""
+
+    def test_decision_2_defaults_choice_parsing_noul_bounds_and_complexity_confidence(self) -> None:
+        bundled_cfg = json.loads((PLUGIN_ROOT / "podo-config.json").read_text(encoding="utf-8"))
+        self.assertEqual(bundled_cfg["autopilot"]["model"], "gemini-decision-2")
+        self.assertEqual(GUARD.DEFAULT_AUTOPILOT_CONFIG["model"], "gemini-decision-2")
+        self.assertEqual(GUARD.default_config()["autopilot"]["model"], "gemini-decision-2")
+
+        raw_payload = {
+            "answers": {
+                "mode": {
+                    "choice": "swarm",
+                    "confidence": 0.91,
+                    "probabilities": {"swarm": 0.91, "plan": 0.06, "direct": 0.03},
+                },
+                "needs_arena": {"noul": 0.0},
+                "complexity": {"score": 3.4, "confidence": 0.42},
+                "needs_clarification": {"noul": 0.004},
+                "continues_previous_task": {"noul": 0.997},
+            }
+        }
+        parsed = GUARD.parse_decisions_response(raw_payload)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["mode"], "swarm")
+        self.assertEqual(parsed["needs_arena_prob"], 0.0)
+        self.assertEqual(parsed["complexity_score"], 3.4)
+        self.assertEqual(parsed["complexity_confidence"], 0.42)
+        self.assertEqual(parsed["needs_clarification_prob"], 0.004)
+        self.assertEqual(parsed["continues_previous_task_prob"], 0.997)
+
+        full_high_payload = {
+            "answers": {
+                "mode": {"choice": "boost", "confidence": 1.0},
+                "needs_arena": {"noul": 1.0},
+            }
+        }
+        parsed_high = GUARD.parse_decisions_response(full_high_payload)
+        assert parsed_high is not None
+        self.assertEqual(parsed_high["needs_arena_prob"], 1.0)
+
+        from podo.autopilot import evaluate_autopilot_decision_detailed
+
+        ap_cfg = GUARD.get_autopilot_config(GUARD.default_config())
+        ap_cfg["model"] = "gemini-decision-custom"
+        eff_mode, reason, payload = evaluate_autopilot_decision_detailed(parsed, ap_cfg)
+        self.assertEqual(eff_mode, "plan")
+        self.assertEqual(reason, "low_complexity_confidence_to_plan")
+        msg = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("gemini-decision-custom", msg)
+        self.assertNotIn("gemini-decision-1", msg)
+
+        high_conf_decision = dict(parsed)
+        high_conf_decision["complexity_confidence"] = 0.88
+        eff_swarm, reason_swarm, swarm_payload = evaluate_autopilot_decision_detailed(high_conf_decision, ap_cfg)
+        self.assertEqual(eff_swarm, "swarm")
+        self.assertEqual(reason_swarm, "confident_mode")
+        self.assertIn("gemini-decision-custom", swarm_payload["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+        none_conf_decision = dict(parsed)
+        none_conf_decision["complexity_confidence"] = None
+        eff_none, _, _ = evaluate_autopilot_decision_detailed(none_conf_decision, ap_cfg)
+        self.assertEqual(eff_none, "swarm")
+
+    def test_config_autopilot_model_and_eval_model_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "podo-config.json"
+            GUARD.save_config(GUARD.default_config(), cfg_path)
+
+            proc = run_cli(
+                ["--config", str(cfg_path), "config", "--autopilot-model", "gemini-decision-1", "--show"]
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["autopilot"]["model"], "gemini-decision-1")
+
+            proc2 = run_cli(
+                ["--config", str(cfg_path), "config", "--autopilot-model", "gemini-decision-2", "--show"]
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            self.assertEqual(json.loads(proc2.stdout)["autopilot"]["model"], "gemini-decision-2")
+
+            golden_path = root / "golden.json"
+            golden_path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "id": "g1",
+                            "input": "Refactor auth module across files",
+                            "expected": ["swarm"],
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            eval_script = PLUGIN_ROOT / "scripts" / "eval-autopilot.py"
+            spec = importlib.util.spec_from_file_location("eval_autopilot", eval_script)
+            assert spec is not None and spec.loader is not None
+            eval_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(eval_mod)
+
+            seen_models: list[str] = []
+
+            class DummyResp:
+                def __init__(self, body: dict[str, Any]) -> None:
+                    self._raw = json.dumps(body).encode("utf-8")
+
+                def read(self) -> bytes:
+                    return self._raw
+
+                def __enter__(self) -> DummyResp:
+                    return self
+
+                def __exit__(self, *_args: Any) -> None:
+                    return None
+
+            def fake_urlopen(req: Any, timeout: float = 5.0) -> DummyResp:
+                body = json.loads(req.data.decode("utf-8"))
+                seen_models.append(body["model"])
+                return DummyResp(
+                    {
+                        "answers": {
+                            "mode": {"choice": "swarm", "confidence": 0.93},
+                            "needs_arena": {"noul": 0.1},
+                            "complexity": {"score": 3.5, "confidence": 0.9},
+                            "needs_clarification": {"noul": 0.05},
+                            "continues_previous_task": {"noul": 0.8},
+                        }
+                    }
+                )
+
+            with (
+                mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False),
+                mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            ):
+                report = eval_mod.evaluate_golden_dataset(
+                    golden_path,
+                    config_path=cfg_path,
+                    model_override="gemini-decision-1",
+                )
+            self.assertEqual(seen_models, ["gemini-decision-1"])
+            self.assertEqual(report["model"], "gemini-decision-1")
+            self.assertEqual(report["passed"], 1)
+            self.assertEqual(report["cases"][0]["complexity_confidence"], 0.9)
+
+    def test_dead_code_gate_scoped_to_added_lines_unless_full_file(self) -> None:
+        source = "\n".join(
+            [
+                "def _legacy_unused_helper() -> int:",
+                "    return 1",
+                "",
+                "def legacy_unreachable() -> int:",
+                "    return 10",
+                "    stale_dead = 20",
+                "",
+                "def clean_fn() -> int:",
+                "    return 42",
+            ]
+        )
+        unrelated_edit = {9: "    return 42"}
+        scoped_violations = GUARD.check_python_dead_code("legacy.py", unrelated_edit, source)
+        self.assertEqual(scoped_violations, [])
+
+        full_violations = GUARD.check_python_dead_code("legacy.py", unrelated_edit, source, full_file=True)
+        self.assertTrue(any("_legacy_unused_helper" in v for v in full_violations), full_violations)
+        self.assertTrue(any("Unreachable statement" in v for v in full_violations), full_violations)
+
+        new_helper_edit = {1: "def _legacy_unused_helper() -> int:"}
+        flagged_new = GUARD.check_python_dead_code("legacy.py", new_helper_edit, source)
+        self.assertTrue(any("_legacy_unused_helper" in v for v in flagged_new), flagged_new)
+
+    def test_anti_tamper_gate_python_and_brace_languages(self) -> None:
+        bad_py = "\n".join(
+            [
+                "import os  # " + "noqa",
+                "x: int = 'bad'  # " + "type: ignore",
+                "y = 1  # " + "pyright: ignore",
+                "z = 2  # " + "pylint: disable=all",
+            ]
+        )
+        added_bad_py = {i + 1: line for i, line in enumerate(bad_py.splitlines())}
+        py_viols = GUARD.check_python_anti_tamper("src/app.py", added_bad_py, bad_py)
+        self.assertEqual(len(py_viols), 4, py_viols)
+        self.assertTrue(all(v.startswith("[ANTI-TAMPER]") for v in py_viols))
+
+        ok_py = "\n".join(
+            [
+                "import os  # " + "noqa: F401",
+                "x: int = 'ok'  # " + "type: ignore[assignment]",
+                "y = 1  # " + "pyright: ignore[reportGeneralTypeIssues]",
+                "z = 2  # " + "pylint: disable=unused-variable",
+            ]
+        )
+        added_ok_py = {i + 1: line for i, line in enumerate(ok_py.splitlines())}
+        self.assertEqual(GUARD.check_python_anti_tamper("src/app.py", added_ok_py, ok_py), [])
+
+        test_py = "\n".join(
+            [
+                "import unittest",
+                "@" + "unittest.skip('flaky')",
+                "def test_bad():",
+                "    pass",
+                "@" + "unittest.skip('blocked by #123')",
+                "def test_tracked():",
+                "    pass",
+                "@" + "unittest.skipIf(True, 'platform check')",
+                "def test_conditional():",
+                "    pass",
+            ]
+        )
+        added_test_py = {i + 1: line for i, line in enumerate(test_py.splitlines())}
+        test_viols = GUARD.check_python_anti_tamper("tests/test_sample.py", added_test_py, test_py)
+        self.assertEqual(len(test_viols), 1, test_viols)
+        self.assertIn("test_sample.py:2:", test_viols[0])
+
+        bad_ts = "\n".join(
+            [
+                "// " + "@ts-nocheck",
+                "// " + "@ts-ignore",
+                "// " + "eslint-disable-next-line",
+                "it." + "skip('breaks', () => {});",
+            ]
+        )
+        added_bad_ts = {i + 1: line for i, line in enumerate(bad_ts.splitlines())}
+        ts_viols = GUARD.check_brace_anti_tamper("tests/app.test.ts", added_bad_ts, bad_ts)
+        self.assertEqual(len(ts_viols), 4, ts_viols)
+
+        ok_ts = "\n".join(
+            [
+                "// " + "@ts-ignore: external SDK typing mismatch",
+                "// " + "eslint-disable-next-line no-console",
+                "it." + "skip('tracked in #456', () => {});",
+            ]
+        )
+        added_ok_ts = {i + 1: line for i, line in enumerate(ok_ts.splitlines())}
+        self.assertEqual(GUARD.check_brace_anti_tamper("tests/app.test.ts", added_ok_ts, ok_ts), [])
+
+    def test_write_scope_lock_and_role_fallback_chains(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "a.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (repo / "src" / "other.py").write_text("OTHER = 1\n", encoding="utf-8")
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "init")
+
+            (repo / "src" / "a.py").write_text("VALUE = 2\n", encoding="utf-8")
+            (repo / "src" / "other.py").write_text("OTHER = 2\n", encoding="utf-8")
+
+            fail_proc = run_cli(["check", "--repo", str(repo), "--allowed-files", "src/a.py,src/sub/*"])
+            self.assertEqual(fail_proc.returncode, 1)
+            self.assertIn("[WRITE-SCOPE] src/other.py:1:", fail_proc.stdout)
+            self.assertNotIn("[WRITE-SCOPE] src/a.py:1:", fail_proc.stdout)
+
+            ok_proc = run_cli(
+                ["check", "--repo", str(repo), "--files", "src/a.py", "--allowed-files", "src/a.py,src/sub/*"]
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+
+            state_file = root / "podo-dag.state.json"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "title": "Scope test",
+                        "phases": [
+                            {
+                                "id": "phase-1",
+                                "name": "Phase 1",
+                                "nodes": [
+                                    {"id": "t1", "worker": "builder-1", "files": ["src/a.py"]},
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            dag_fail = run_cli(
+                [
+                    "check",
+                    "--repo",
+                    str(repo),
+                    "--state-file",
+                    str(state_file),
+                    "--worker",
+                    "builder-1",
+                    "--phase",
+                    "phase-1",
+                ]
+            )
+            self.assertEqual(dag_fail.returncode, 1)
+            self.assertIn("[WRITE-SCOPE] src/other.py:1:", dag_fail.stdout)
+
+            cfg_path = root / "podo-config.json"
+            GUARD.save_config(GUARD.default_config(), cfg_path)
+            chain_proc = run_cli(
+                ["--config", str(cfg_path), "config", "--set", "builder=model-a,model-b", "--show"]
+            )
+            self.assertEqual(chain_proc.returncode, 0, chain_proc.stderr)
+            loaded = json.loads(chain_proc.stdout)
+            self.assertEqual(loaded["roles"]["builder"], ["model-a", "model-b"])
+            self.assertEqual(GUARD.get_role_model(loaded, "builder"), "model-a")
+            self.assertEqual(GUARD.get_role_model_chain(loaded, "builder"), ["model-a", "model-b"])
+
+    def test_doctor_pr_receipt_and_verify_stack_with_base(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            init_git_repo(repo)
+            (repo / "app.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "initial")
+
+            (repo / "app.py").write_text("def greet():\n    return 'hello'\n", encoding="utf-8")
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "update greeting")
+
+            cfg_path = root / "podo-config.json"
+            GUARD.save_config(GUARD.default_config(), cfg_path)
+
+            doc_proc = run_cli(["--config", str(cfg_path), "doctor", "--repo", str(repo), "--json"])
+            self.assertEqual(doc_proc.returncode, 0, doc_proc.stderr)
+            doc_json = json.loads(doc_proc.stdout)
+            self.assertTrue(doc_json["ok"])
+            self.assertEqual(doc_json["autopilot_model"], "gemini-decision-2")
+            self.assertIn("tla_checker", doc_json["checks"])
+            self.assertIn("e2e_cli", doc_json["checks"])
+            self.assertIn("checks_trust", doc_json["checks"])
+
+            legacy_cfg = GUARD.default_config()
+            legacy_cfg["autopilot"]["model"] = "gemini-decision-1"
+            GUARD.save_config(legacy_cfg, cfg_path)
+            strict_doc = run_cli(["--config", str(cfg_path), "doctor", "--repo", str(repo), "--strict", "--json"])
+            self.assertEqual(strict_doc.returncode, 1)
+            strict_json = json.loads(strict_doc.stdout)
+            self.assertTrue(any("gemini-decision-1" in w for w in strict_json["warnings"]))
+
+            receipt_md = run_cli(["pr-receipt", "--repo", str(repo), "--base", "HEAD~1"])
+            self.assertEqual(receipt_md.returncode, 0, receipt_md.stderr)
+            self.assertIn("## Podo Verification Receipt", receipt_md.stdout)
+            self.assertIn("`PASS`", receipt_md.stdout)
+            self.assertIn("Browser QA / E2E", receipt_md.stdout)
+            self.assertIn("TLA+ Formal Check", receipt_md.stdout)
+            self.assertIn("Learn Loop", receipt_md.stdout)
+
+            receipt_json_proc = run_cli(["pr-receipt", "--repo", str(repo), "--base", "HEAD~1", "--json"])
+            self.assertEqual(receipt_json_proc.returncode, 0, receipt_json_proc.stderr)
+            receipt_data = json.loads(receipt_json_proc.stdout)
+            self.assertEqual(receipt_data["violations"], [])
+            self.assertEqual(receipt_data["changed_files"], ["app.py"])
+
+            vs_proc = run_cli(["verify-stack", "--repo", str(repo), "--base", "HEAD~1", "--json"])
+            self.assertEqual(vs_proc.returncode, 0, vs_proc.stderr)
+            self.assertEqual(json.loads(vs_proc.stdout)["changed_files"], ["app.py"])
+
+
 if __name__ == "__main__":
     unittest.main()

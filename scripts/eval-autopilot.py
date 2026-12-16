@@ -29,13 +29,16 @@ from podo.common import load_effective_config
 def evaluate_golden_dataset(
     golden_path: Path,
     config_path: Path = DEFAULT_CONFIG_PATH,
+    model_override: str | None = None,
 ) -> dict[str, Any]:
-    """Run all golden test cases against gemini-decision-1 and return accuracy metrics."""
+    """Run all golden test cases against the configured Decisions API model and return accuracy metrics."""
     cfg = load_effective_config(
         config_path,
         explicit_path=(config_path.resolve() != DEFAULT_CONFIG_PATH.resolve()),
     )
     ap_cfg = get_autopilot_config(cfg)
+    if model_override and model_override.strip():
+        ap_cfg["model"] = model_override.strip()
     api_key = resolve_gemini_api_key()
     if not api_key:
         raise RuntimeError("Gemini API key not found (set GEMINI_API_KEY or ~/.config/gemini-api/config.yaml)")
@@ -104,6 +107,7 @@ def evaluate_golden_dataset(
                 "raw_mode": decision.get("mode") if decision else None,
                 "confidence": decision.get("confidence") if decision else None,
                 "complexity_score": decision.get("complexity_score") if decision else None,
+                "complexity_confidence": decision.get("complexity_confidence") if decision else None,
                 "needs_clarification_prob": decision.get("needs_clarification_prob") if decision else None,
                 "continues_previous_task_prob": decision.get("continues_previous_task_prob") if decision else None,
                 "needs_arena_prob": decision.get("needs_arena_prob") if decision else None,
@@ -114,6 +118,7 @@ def evaluate_golden_dataset(
     total = len(results)
     accuracy = round(passed / total, 4) if total else 0.0
     return {
+        "model": ap_cfg["model"],
         "total": total,
         "passed": passed,
         "failed": total - passed,
@@ -134,16 +139,21 @@ def main() -> int:
         help="Path to golden test cases JSON file",
     )
     parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Path to podo-config.json")
+    parser.add_argument("--model", help="Optional Decisions model override (e.g. gemini-decision-2)")
     parser.add_argument("--json", action="store_true", help="Output full report as JSON")
     args = parser.parse_args()
 
-    report = evaluate_golden_dataset(Path(args.golden).resolve(), Path(args.config).resolve())
+    report = evaluate_golden_dataset(
+        Path(args.golden).resolve(),
+        Path(args.config).resolve(),
+        model_override=args.model,
+    )
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0 if report["failed"] == 0 else 1
 
     print(
-        f"=== Autopilot Golden Eval: {report['passed']}/{report['total']} "
+        f"=== Autopilot Golden Eval ({report['model']}): {report['passed']}/{report['total']} "
         f"({report['accuracy']:.1%}) · avg {report['avg_duration_ms']:.0f} ms ==="
     )
     for row in report["cases"]:
@@ -152,7 +162,8 @@ def main() -> int:
             f"[{mark}] {row['id']:30s} expected={','.join(row['expected']):14s} "
             f"actual={row['actual']:8s} reason={row['route_reason']:25s} "
             f"raw={str(row['raw_mode']):8s} conf={row['confidence']} comp={row['complexity_score']} "
-            f"clar={row['needs_clarification_prob']} cont={row['continues_previous_task_prob']} ({row['duration_ms']:.0f}ms)"
+            f"cconf={row['complexity_confidence']} clar={row['needs_clarification_prob']} "
+            f"cont={row['continues_previous_task_prob']} ({row['duration_ms']:.0f}ms)"
         )
     print("Confusion:", json.dumps(report["confusion"], ensure_ascii=False))
     return 0 if report["failed"] == 0 else 1

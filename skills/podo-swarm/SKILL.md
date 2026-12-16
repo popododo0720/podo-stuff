@@ -58,7 +58,7 @@ Resolve worker models strictly from `roles` (`scout`, `builder`, `arena_a`, `are
 ## Step 1: Partition Disjoint Phases on Native Swarm
 
 1. **Scout only if unfamiliar**: Spawn 1–2 `scout` workers (`model: <roles.scout>`, `workspace: "inherit"`) to map target files, test commands, and ownership boundaries.
-2. **Disjoint file ownership**: Never let two `builder` workers in the same Phase edit the same file. Use `workspace: "share"` for concurrent authors, `channels` when > 6 workers span independent areas, `fork` when context is warm, and `narrator`/`monitor` when those native skills are available.
+2. **Disjoint file ownership**: Never let two `builder` workers in the same Phase edit the same file. Use `workspace: "share"` for concurrent authors (or fall back to `workspace: "inherit"` paired with strict `--state-file` / `--allowed-files` Write-Scope Lock on remote devbox VMs where `share`/`branch` is unavailable), `channels` when > 6 workers span independent areas, `fork` when context is warm, and `narrator`/`monitor` when those native skills are available.
 3. **Optional Goldfish Plan Review**: For high-risk architectural swarms, run `egm-design`, `egm-zoom-out`, and `egm-implementation-readiness` in parallel before spawning builders.
 4. **Initialize Offline DAG Dashboard**:
    ```bash
@@ -75,9 +75,9 @@ Resolve worker models strictly from `roles` (`scout`, `builder`, `arena_a`, `are
 ## Step 2: Two-Tier Verification Cadence + 3-Axis Verification Stack
 
 ### Tier 1 — Per-Task Deterministic Gate (0 LLM Tokens)
-Every `builder` (`model: <roles.builder>`, `workspace: "share"`) must:
-- Edit only its assigned files, obeying `no-comments` and `[DEAD-CODE]`.
-- Run `podo-guard.py check --repo . --base <BASE_SHA> --phase phase-N --worker <name> --role builder --run-verify` plus fast local tests, fixing all failures itself before posting.
+Every `builder` (`model: <roles.builder>`, `workspace: "share"` or `"inherit"` with Write-Scope Lock) must:
+- Edit only its assigned files, obeying `no-comments`, `[DEAD-CODE]`, `[ANTI-TAMPER]`, and `[WRITE-SCOPE]`.
+- Run `podo-guard.py check --repo . --base <BASE_SHA> --phase phase-N --worker <name> --role builder --state-file <artifact_dir>/podo-dag.state.json --run-verify` (or pass `--allowed-files "<globs>"`) plus fast local tests, fixing all failures itself before posting.
 - Commit in its shared workspace and post only:
   ```text
   @interrogator [phase-N-ready] task=<task-id> branch=<branch> base=<BASE_SHA> cmd="<verify-cmd>" exit=0
@@ -110,4 +110,4 @@ Add **one** `interrogator` (`model: <roles.interrogator>`, `workspace: "inherit"
 1. Set `swarm{action: "title", title: "podo-swarm: <goal>"}` and always include the exact `open_board` string returned by `swarm` plus `[podo-dag.html](file://<artifact_dir>/podo-dag.html)`.
 2. Batch DAG updates strictly at Phase boundaries using `dag update --set-nodes ...`.
 3. Merge verified branches into the main workspace before killing finished builders (never kill `monitor` or `narrator` early).
-4. After the final Phase passes: post `[done] <summary>` (no `@mention`), run final `check --run-verify` + `verify-stack --run-tla` + `telemetry snapshot` / `telemetry report`, and report results to the user.
+4. After the final Phase passes: post `[done] <summary>` (no `@mention`), run final `check --run-verify` + `verify-stack --run-tla` + `pr-receipt --base <BASE_SHA>` + `telemetry snapshot` / `telemetry report`, and include the verification receipt when reporting results or opening a PR.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight PreInvocation Autopilot Router using Gemini Decisions API (gemini-decision-1)."""
+"""Lightweight PreInvocation Autopilot Router using Gemini Decisions API (gemini-decision-2)."""
 
 from __future__ import annotations
 
@@ -27,11 +27,12 @@ from podo.common import (
 
 DEFAULT_AUTOPILOT_CONFIG: dict[str, Any] = {
     "enabled": True,
-    "model": "gemini-decision-1",
+    "model": "gemini-decision-2",
     "api_base_url": "https://generativelanguage.googleapis.com/v1beta/decisions",
     "confidence_threshold": 0.65,
     "arena_threshold": 0.70,
     "complexity_min_for_swarm": 2.2,
+    "complexity_confidence_min": 0.55,
     "clarification_threshold": 0.90,
     "boundary_plan_threshold": 0.75,
     "egm_plan_review": True,
@@ -126,6 +127,10 @@ def get_autopilot_config(cfg: dict[str, Any]) -> dict[str, Any]:
             merged["arena_threshold"] = max(0.0, min(1.0, float(raw["arena_threshold"])))
         if isinstance(raw.get("complexity_min_for_swarm"), (int, float)):
             merged["complexity_min_for_swarm"] = max(0.0, min(4.0, float(raw["complexity_min_for_swarm"])))
+        if isinstance(raw.get("complexity_confidence_min"), (int, float)) and not isinstance(
+            raw.get("complexity_confidence_min"), bool
+        ):
+            merged["complexity_confidence_min"] = max(0.0, min(1.0, float(raw["complexity_confidence_min"])))
         if isinstance(raw.get("clarification_threshold"), (int, float)):
             merged["clarification_threshold"] = max(0.0, min(1.0, float(raw["clarification_threshold"])))
         if isinstance(raw.get("boundary_plan_threshold"), (int, float)):
@@ -378,7 +383,12 @@ def parse_decisions_response(data: dict[str, Any]) -> dict[str, Any] | None:
     mode_ans = answers.get("mode")
     if not isinstance(mode_ans, dict):
         return None
-    winning = mode_ans.get("winning_option") or mode_ans.get("winningOption") or ""
+    winning = (
+        mode_ans.get("choice")
+        or mode_ans.get("winning_option")
+        or mode_ans.get("winningOption")
+        or ""
+    )
     if not isinstance(winning, str) or not winning.strip():
         probs_raw = mode_ans.get("probabilities")
         if isinstance(probs_raw, dict) and probs_raw:
@@ -387,12 +397,16 @@ def parse_decisions_response(data: dict[str, Any]) -> dict[str, Any] | None:
     if mode not in VALID_AUTOPILOT_MODES:
         return None
     confidence_raw = mode_ans.get("confidence")
-    confidence = float(confidence_raw) if isinstance(confidence_raw, (int, float)) else 0.0
+    confidence = (
+        float(confidence_raw)
+        if isinstance(confidence_raw, (int, float)) and not isinstance(confidence_raw, bool)
+        else 0.0
+    )
     probs_raw = mode_ans.get("probabilities")
     probabilities: dict[str, float] = {}
     if isinstance(probs_raw, dict):
         for k, v in probs_raw.items():
-            if isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
                 probabilities[str(k)] = round(float(v), 4)
     if confidence <= 0.0 and mode in probabilities:
         confidence = probabilities[mode]
@@ -401,28 +415,32 @@ def parse_decisions_response(data: dict[str, Any]) -> dict[str, Any] | None:
     arena_ans = answers.get("needs_arena")
     if isinstance(arena_ans, dict):
         noul_val = arena_ans.get("noul")
-        if isinstance(noul_val, (int, float)):
+        if isinstance(noul_val, (int, float)) and not isinstance(noul_val, bool):
             arena_prob = float(noul_val)
 
     complexity_score: float | None = None
+    complexity_confidence: float | None = None
     complexity_ans = answers.get("complexity")
     if isinstance(complexity_ans, dict):
         score_val = complexity_ans.get("score")
-        if isinstance(score_val, (int, float)):
+        if isinstance(score_val, (int, float)) and not isinstance(score_val, bool):
             complexity_score = round(float(score_val), 4)
+        conf_val = complexity_ans.get("confidence")
+        if isinstance(conf_val, (int, float)) and not isinstance(conf_val, bool):
+            complexity_confidence = round(float(conf_val), 4)
 
     clarification_prob: float | None = None
     clar_ans = answers.get("needs_clarification")
     if isinstance(clar_ans, dict):
         clar_val = clar_ans.get("noul")
-        if isinstance(clar_val, (int, float)):
+        if isinstance(clar_val, (int, float)) and not isinstance(clar_val, bool):
             clarification_prob = round(float(clar_val), 4)
 
     continues_prob: float | None = None
     cont_ans = answers.get("continues_previous_task")
     if isinstance(cont_ans, dict):
         cont_val = cont_ans.get("noul")
-        if isinstance(cont_val, (int, float)):
+        if isinstance(cont_val, (int, float)) and not isinstance(cont_val, bool):
             continues_prob = round(float(cont_val), 4)
 
     return {
@@ -431,6 +449,7 @@ def parse_decisions_response(data: dict[str, Any]) -> dict[str, Any] | None:
         "probabilities": probabilities,
         "needs_arena_prob": round(arena_prob, 4),
         "complexity_score": complexity_score,
+        "complexity_confidence": complexity_confidence,
         "needs_clarification_prob": clarification_prob,
         "continues_previous_task_prob": continues_prob,
     }
@@ -484,7 +503,7 @@ def call_decisions_api(
     api_key: str,
     autopilot_cfg: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Call Gemini Decisions API (gemini-decision-1) with fail-open error handling."""
+    """Call Gemini Decisions API (gemini-decision-2) with fail-open error handling."""
     decision, _ = call_decisions_api_with_status(prompt_text, api_key, autopilot_cfg)
     return decision
 
@@ -519,13 +538,16 @@ def evaluate_autopilot_decision_detailed(
     mode = str(decision.get("mode") or "direct")
     confidence = float(decision.get("confidence") or 0.0)
     probs = decision.get("probabilities") if isinstance(decision.get("probabilities"), dict) else {}
+    model_label = str(autopilot_cfg.get("model") or DEFAULT_AUTOPILOT_CONFIG["model"])
     threshold = float(autopilot_cfg.get("confidence_threshold", 0.65))
     arena_threshold = float(autopilot_cfg.get("arena_threshold", 0.70))
     complexity_min = float(autopilot_cfg.get("complexity_min_for_swarm", 2.2))
+    complexity_conf_min = float(autopilot_cfg.get("complexity_confidence_min", 0.55))
     clarification_threshold = float(autopilot_cfg.get("clarification_threshold", 0.90))
     boundary_plan_threshold = float(autopilot_cfg.get("boundary_plan_threshold", 0.75))
     needs_arena = float(decision.get("needs_arena_prob") or 0.0) >= arena_threshold
     complexity_score = decision.get("complexity_score")
+    complexity_confidence = decision.get("complexity_confidence")
     clarification_prob = decision.get("needs_clarification_prob")
     continues_prob = decision.get("continues_previous_task_prob")
     egm_plan_review = bool(autopilot_cfg.get("egm_plan_review", True))
@@ -552,7 +574,7 @@ def evaluate_autopilot_decision_detailed(
             f"*(모호도 {clar_pct} · 복잡도 {float(complexity_score):.1f}/4 · `/grill-me` 권장)*"
         )
         directive = (
-            f"[Podo Autopilot Router] gemini-decision-1 flagged a complex but underspecified request "
+            f"[Podo Autopilot Router] {model_label} flagged a complex but underspecified request "
             f"(complexity={float(complexity_score):.2f}, needs_clarification={float(clarification_prob):.2f}). "
             "Do NOT spawn swarm workers or edit code yet; run a focused `/grill-me`-style alignment interview using `ask_question` "
             "(1-3 concise decision questions) to lock down scope, target modules, and constraints first."
@@ -588,13 +610,32 @@ def evaluate_autopilot_decision_detailed(
                     f"*(신뢰도 {conf_pct} · 복잡도 {float(complexity_score):.1f}/4{egm_note})*"
                 )
                 directive = (
-                    f"[Podo Autopilot Router] gemini-decision-1 classified a new unconfirmed request as SWARM "
+                    f"[Podo Autopilot Router] {model_label} classified a new unconfirmed request as SWARM "
                     f"(confidence={conf_pct}, complexity={float(complexity_score):.2f}, continues_previous_task={float(continues_prob):.2f}). "
                     "Present a concise architecture, Verification Stack scope (Browser QA / TLA+ / tests), and step-by-step execution plan first "
                     "so the user can approve before spawning parallel swarm workers."
                     + egm_directive
                 )
                 return "plan", "unconfirmed_swarm_to_plan", wrap_autopilot_system_message(directive, banner, show_banner)
+            low_complexity_confidence = (
+                isinstance(complexity_confidence, (int, float))
+                and not isinstance(complexity_confidence, bool)
+                and float(complexity_confidence) < complexity_conf_min
+            )
+            if low_complexity_confidence:
+                cconf_pct = f"{float(complexity_confidence):.0%}"
+                banner = (
+                    f"🏗️ **[Podo Autopilot · Plan]** 작업 규모 추정 신뢰도가 분산되어 병렬 스웜 전 실행 계획을 먼저 확인합니다. "
+                    f"*(규모 신뢰도 {cconf_pct} · 복잡도 {float(complexity_score or 0.0):.1f}/4{egm_note})*"
+                )
+                directive = (
+                    f"[Podo Autopilot Router] {model_label} classified this request as SWARM but reported dispersed complexity confidence "
+                    f"(complexity={complexity_score}, complexity_confidence={float(complexity_confidence):.2f} < {complexity_conf_min:.2f}). "
+                    "Present a concise architecture, Verification Stack scope (Browser QA / TLA+ / tests), and step-by-step execution plan first "
+                    "so the user can confirm scope before spawning parallel swarm workers."
+                    + egm_directive
+                )
+                return "plan", "low_complexity_confidence_to_plan", wrap_autopilot_system_message(directive, banner, show_banner)
             arena_note = " · Arena 권장" if needs_arena else ""
             arena_directive = (
                 " The decision model also flagged high architectural risk (`needs_arena=true`), so consider dual-model Arena competition for the core module."
@@ -610,7 +651,7 @@ def evaluate_autopilot_decision_detailed(
             )
             banner = f"🐝 **[Podo Autopilot · Swarm]** 대규모 병렬 구현으로 판단되어 네이티브 `swarm` + `podo-swarm` 검증 레이어로 실행합니다. *(신뢰도 {conf_pct}{arena_note})*"
             directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as SWARM (confidence={conf_pct}). "
+                f"[Podo Autopilot Router] {model_label} classified this request as SWARM (confidence={conf_pct}). "
                 f"Do NOT ask the user to type /podo-swarm; immediately read {swarm_skill_path} and execute on top of native Antigravity `swarm` "
                 "using the configured role models in podo-config.json and the 3-axis Verification Stack (`podo-guard.py verify-stack`, Browser QA, TLA+, Learn Loop)."
                 + arena_directive
@@ -634,7 +675,7 @@ def evaluate_autopilot_decision_detailed(
         if mode == "grill-me":
             banner = f"🧭 **[Podo Autopilot · Grill-Me]** 설계 결정을 확정하기 위해 인터뷰 모드로 전환합니다. *(신뢰도 {conf_pct} · `/grill-me`)*"
             directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as GRILL-ME (confidence={conf_pct}). "
+                f"[Podo Autopilot Router] {model_label} classified this request as GRILL-ME (confidence={conf_pct}). "
                 "Do NOT write code yet. Run an interactive decision-locking interview using `ask_question` (1-3 concrete questions at a time) "
                 "to resolve ambiguity, trade-offs, and acceptance criteria. Mention `/grill-me` if the user wants an extended native interview."
             )
@@ -642,7 +683,7 @@ def evaluate_autopilot_decision_detailed(
         elif mode == "boost":
             banner = f"🚀 **[Podo Autopilot · Boost]** 심층 분석·다관점 검증 모드로 전환합니다. *(신뢰도 {conf_pct} · `/boost`)*"
             directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as BOOST (confidence={conf_pct}). "
+                f"[Podo Autopilot Router] {model_label} classified this request as BOOST (confidence={conf_pct}). "
                 "Apply rigorous deep analysis, adversarial scrutiny (security, race conditions, edge cases), multi-source research (`search_web` / `research` subagent), "
                 "and real Verification Stack proof (`podo-guard.py verify-stack`, Browser QA via `browser`, TLA+ TLC when stateful). "
                 "Mention `/boost` if the user wants Antigravity's native boost runtime."
@@ -653,7 +694,7 @@ def evaluate_autopilot_decision_detailed(
                 return "direct", "low_complexity_downgrade", {}
             banner = f"🎯 **[Podo Autopilot · Goal]** 장기·완주형 자율 목표 모드로 전환합니다. *(신뢰도 {conf_pct} · `/goal` 권장)*"
             directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as GOAL (confidence={conf_pct}). "
+                f"[Podo Autopilot Router] {model_label} classified this request as GOAL (confidence={conf_pct}). "
                 "Break the objective into explicit verifiable milestones, persist through full Verification Stack gates "
                 "(`podo-guard.py check`, `verify-stack`, Browser QA, TLA+ when applicable) without cutting corners, "
                 "and recommend `/goal` if the user wants unattended overnight persistence."
@@ -664,7 +705,7 @@ def evaluate_autopilot_decision_detailed(
                 return "direct", "low_complexity_downgrade", {}
             banner = f"🤝 **[Podo Autopilot · Teamwork]** 다중 트랙 자율 팀 협업 모드로 전환합니다. *(신뢰도 {conf_pct} · `/teamwork` 권장)*"
             directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as TEAMWORK (confidence={conf_pct}). "
+                f"[Podo Autopilot Router] {model_label} classified this request as TEAMWORK (confidence={conf_pct}). "
                 "Decompose independent workstreams across specialist subagents (`invoke_subagent`) or native `swarm` channels, "
                 "and gate integration with `podo-guard.py verify-stack` (Browser QA, TLA+, Learn Loop). Recommend `/teamwork` for full native team orchestration."
             )
@@ -672,7 +713,7 @@ def evaluate_autopilot_decision_detailed(
         else:
             banner = f"🏗️ **[Podo Autopilot · Plan]** 구현 전 아키텍처·단계별 설계 모드로 전환합니다. *(신뢰도 {conf_pct}{egm_note} · `/plan`)*"
             directive = (
-                f"[Podo Autopilot Router] gemini-decision-1 classified this request as PLAN (confidence={conf_pct}). "
+                f"[Podo Autopilot Router] {model_label} classified this request as PLAN (confidence={conf_pct}). "
                 "Present a concise architecture design, key trade-offs, Verification Stack scope (Browser QA / TLA+ / tests), "
                 "and a concrete step-by-step execution plan before making code edits."
                 + egm_directive
@@ -694,7 +735,7 @@ def evaluate_autopilot_decision_detailed(
             f"*(설계+구현 확률 {mass_pct}{egm_note})*"
         )
         directive = (
-            f"[Podo Autopilot Router] gemini-decision-1 saw a complex task on the swarm/plan boundary "
+            f"[Podo Autopilot Router] {model_label} saw a complex task on the swarm/plan boundary "
             f"(P(swarm)+P(plan)={mass_pct}, complexity={float(complexity_score):.2f}). "
             "Present a concise architecture, Verification Stack scope, and step-by-step execution plan first so the user can approve before spawning parallel workers."
             + egm_directive
@@ -778,6 +819,7 @@ def emit_autopilot_telemetry(
         "probabilities": decision.get("probabilities", {}),
         "needs_arena_prob": decision.get("needs_arena_prob", 0.0),
         "complexity_score": decision.get("complexity_score"),
+        "complexity_confidence": decision.get("complexity_confidence"),
         "needs_clarification_prob": decision.get("needs_clarification_prob"),
         "continues_previous_task_prob": decision.get("continues_previous_task_prob"),
         "previous_mode": previous_mode,
