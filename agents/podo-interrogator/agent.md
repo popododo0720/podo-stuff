@@ -8,7 +8,7 @@ tools:
   - read_file
   - run_command
   - send_message
-commandAutoExecution: auto
+commandExecutionPolicy: auto
 inheritCustomizations: false
 inheritMcp: false
 ---

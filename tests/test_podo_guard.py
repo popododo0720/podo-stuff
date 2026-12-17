@@ -3218,6 +3218,8 @@ class AntigravityNativeHooksAndAgentsTests(unittest.TestCase):
         interrogator_text = (PLUGIN_ROOT / "agents" / "podo-interrogator" / "agent.md").read_text(encoding="utf-8")
         self.assertIn("model: pro", interrogator_text)
         self.assertIn("- run_command", interrogator_text)
+        self.assertIn("commandExecutionPolicy: auto", interrogator_text)
+        self.assertNotIn("commandAutoExecution", interrogator_text)
         self.assertNotIn("- edit_file", interrogator_text)
         self.assertNotIn("- write_file", interrogator_text)
 
