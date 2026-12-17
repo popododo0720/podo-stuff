@@ -15,6 +15,7 @@ RUNTIME_ITEMS = (
     "podo-config.json",
     "hooks.json",
     "README.md",
+    "agents",
     "assets",
     "rules",
     "scripts",

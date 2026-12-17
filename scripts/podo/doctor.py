@@ -78,6 +78,9 @@ def run_doctor(
         "stop_hook_mode": str(gates_raw.get("stop_hook_mode", "enforce")),
         "dead_code_check": bool(gates_raw.get("dead_code_check", True)),
         "anti_tamper_check": bool(gates_raw.get("anti_tamper_check", True)),
+        "session_start_doctor": bool(gates_raw.get("session_start_doctor", True)),
+        "pre_tool_guard": bool(gates_raw.get("pre_tool_guard", True)),
+        "post_tool_guard": bool(gates_raw.get("post_tool_guard", True)),
     }
 
     tlc_cmd = find_tlc_command(repo)
@@ -111,6 +114,19 @@ def run_doctor(
     if not autopilot_script.is_file():
         errors.append(f"Missing autopilot entrypoint: {autopilot_script}")
 
+    expected_agents = ("podo-scout", "podo-interrogator")
+    bundled_agents: list[str] = []
+    missing_agents: list[str] = []
+    for agent_name in expected_agents:
+        agent_md = PLUGIN_ROOT / "agents" / agent_name / "agent.md"
+        if agent_md.is_file():
+            bundled_agents.append(agent_name)
+        else:
+            missing_agents.append(agent_name)
+    agents_ok = len(missing_agents) == 0
+    if not agents_ok:
+        warnings.append(f"Missing bundled subagent definition(s): {', '.join(missing_agents)}")
+
     return {
         "ok": len(errors) == 0,
         "repo": str(repo),
@@ -143,6 +159,10 @@ def run_doctor(
                 "podo_guard_exists": guard_script.is_file(),
                 "podo_autopilot_exists": autopilot_script.is_file(),
             },
+            "agents": {
+                "ok": agents_ok,
+                "bundled": bundled_agents,
+            },
             "config_paths": {
                 "bundled": str(config_path),
                 "user_override": str(user_cfg_path),
@@ -161,6 +181,7 @@ def format_doctor_report(report: dict[str, Any]) -> str:
     e2e = checks.get("e2e_cli") or {}
     trust = checks.get("checks_trust") or {}
     hooks = checks.get("hooks") or {}
+    agents = checks.get("agents") or {}
     cfg_paths = checks.get("config_paths") or {}
 
     lines = [
@@ -169,7 +190,9 @@ def format_doctor_report(report: dict[str, Any]) -> str:
         f"Autopilot: enabled={ap.get('enabled')} model={ap.get('model')} api_key_ready={ap.get('api_key_ready')}",
         (
             f"Gates: stop_hook_mode={gates.get('stop_hook_mode')} "
-            f"dead_code={gates.get('dead_code_check')} anti_tamper={gates.get('anti_tamper_check')}"
+            f"dead_code={gates.get('dead_code_check')} anti_tamper={gates.get('anti_tamper_check')} "
+            f"session_start={gates.get('session_start_doctor')} "
+            f"pre_tool={gates.get('pre_tool_guard')} post_tool={gates.get('post_tool_guard')}"
         ),
         f"TLA+ Checker: available={tla.get('available')} engine={tla.get('engine')} specs={len(tla.get('specs') or [])}",
         (
@@ -177,7 +200,11 @@ def format_doctor_report(report: dict[str, Any]) -> str:
             f"tests={len((e2e.get('suite') or {}).get('test_files') or [])}"
         ),
         f"Checks Trust: exists={trust.get('checks_file_exists')} trusted={trust.get('trusted')}",
-        f"Hooks: ok={hooks.get('ok')} | User Override: exists={cfg_paths.get('user_override_exists')}",
+        (
+            f"Hooks: ok={hooks.get('ok')} | Agents: ok={agents.get('ok')} "
+            f"({', '.join(agents.get('bundled') or []) or 'none'}) | "
+            f"User Override: exists={cfg_paths.get('user_override_exists')}"
+        ),
     ]
     for warn in report.get("warnings") or []:
         lines.append(f"WARN: {warn}")

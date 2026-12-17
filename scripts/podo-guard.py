@@ -41,6 +41,7 @@ from podo.autopilot import (
 from podo.common import (
     DEFAULT_CONFIG_PATH,
     PLUGIN_ROOT,
+    extract_conversation_ids,
     is_checks_file_trusted,
     is_telemetry_enabled,
     load_effective_config,
@@ -60,6 +61,16 @@ from podo.gates import (
     check_python_anti_tamper,
     check_write_scope,
     resolve_worker_allowed_files,
+)
+from podo.hooks import (
+    evaluate_destructive_command,
+    evaluate_pre_edit_write_scope,
+    handle_hook_post_tool_use as _hooks_handle_hook_post_tool_use,
+    handle_hook_pre_tool_use as _hooks_handle_hook_pre_tool_use,
+    handle_hook_session_start as _hooks_handle_hook_session_start,
+    normalize_hook_rel_path,
+    redact_secrets,
+    truncate_oversized_output,
 )
 from podo.verify import (
     build_verification_stack_plan,
@@ -100,9 +111,17 @@ __all__ = [
     "check_python_anti_tamper",
     "check_write_scope",
     "resolve_worker_allowed_files",
+    "evaluate_destructive_command",
+    "evaluate_pre_edit_write_scope",
+    "handle_hook_post_tool_use",
+    "handle_hook_pre_tool_use",
+    "handle_hook_session_start",
+    "redact_secrets",
+    "truncate_oversized_output",
     "format_doctor_report",
     "format_pr_receipt",
     "run_doctor",
+    "extract_conversation_ids",
     "is_checks_file_trusted",
     "is_telemetry_enabled",
     "load_effective_config",
@@ -119,8 +138,8 @@ DEFAULT_ALLOW_TAGS = ("WHY:", "INVARIANT:", "SAFETY:", "NOTE(popododo):")
 
 DEFAULT_ROLES: dict[str, str] = {
     "scout": "gemini-4-hydrogen-medium",
-    "builder": "gemini-pro-orchestrator-neon",
-    "arena_a": "gemini-pro-orchestrator-neon",
+    "builder": "gemini-4-neon-high",
+    "arena_a": "gemini-4-neon-high",
     "arena_b": "claude-opus-5-5-medium",
     "interrogator": "claude-opus-5-5-medium",
     "monitor": "gemini-4-hydrogen-low",
@@ -286,6 +305,14 @@ def default_config() -> dict[str, Any]:
             "per_task_deterministic_script": True,
             "dead_code_check": True,
             "anti_tamper_check": True,
+            "session_start_doctor": True,
+            "pre_tool_guard": True,
+            "pre_tool_destructive_guard": True,
+            "pre_tool_write_scope": True,
+            "post_tool_guard": True,
+            "post_tool_redact_secrets": True,
+            "post_tool_instant_lint": True,
+            "post_tool_truncate_chars": 24000,
             "interrogator_cadence": "per_dag_phase",
             "max_rejects_before_escalation": 2,
             "escalation_role": "interrogator",
@@ -1618,6 +1645,7 @@ def emit_telemetry_event(
     event: str,
     *,
     conversation_id: str = "",
+    root_conversation_id: str = "",
     phase: str = "",
     worker: str = "",
     role: str = "",
@@ -1636,6 +1664,7 @@ def emit_telemetry_event(
         "iso_ts": utc_now_iso(),
         "event": event,
         "conversation_id": conversation_id,
+        "root_conversation_id": root_conversation_id or conversation_id,
         "phase": phase,
         "worker": worker,
         "role": role,
@@ -4512,7 +4541,7 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
                 run_codified_checks(target_repo, cmd_timeout=8, deadline=deadline, file_filter=target_filter)
             )
 
-    conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
+    conv_id, root_conv_id, _ = extract_conversation_ids(payload)
     artifact_raw = payload.get("artifactDirectoryPath") or payload.get("artifact_directory_path") or ""
     artifact_dir = (
         Path(artifact_raw.strip()).resolve()
@@ -4528,6 +4557,7 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         telemetry_target,
         "hook_stop",
         conversation_id=conv_id,
+        root_conversation_id=root_conv_id,
         phase=os.environ.get("PODO_PHASE", "").strip(),
         worker=os.environ.get("PODO_WORKER", "").strip(),
         role=role,
@@ -4583,6 +4613,56 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
     return 0
 
 
+def run_single_file_instant_gate(repo: Path, cfg: dict[str, Any], abs_target: Path) -> list[str]:
+    """Run diff-scoped comment, dead-code, and anti-tamper gates on one edited source file."""
+    target_repo = repo if (repo / ".git").exists() else find_git_root(abs_target)
+    if target_repo is None:
+        return []
+    rel_in_repo = normalize_hook_rel_path(str(abs_target), target_repo)
+    if rel_in_repo is None or Path(rel_in_repo).suffix.lower() not in SOURCE_EXTENSIONS:
+        return []
+    allow_tags = get_allow_tags(cfg)
+    dead_code_enabled = is_dead_code_check_enabled(cfg)
+    anti_tamper_enabled = is_anti_tamper_check_enabled(cfg)
+    return run_comment_and_dead_code_gates(
+        target_repo,
+        allow_tags,
+        file_filter={rel_in_repo},
+        dead_code_enabled=dead_code_enabled,
+        anti_tamper_enabled=anti_tamper_enabled,
+    )
+
+
+def handle_hook_session_start(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
+    """Run Antigravity SessionStart diagnostics hook using podo-guard doctor checks."""
+    return _hooks_handle_hook_session_start(
+        config_path=config_path,
+        cfg_loader=load_config,
+        doctor_runner=run_doctor,
+    )
+
+
+def handle_hook_pre_tool_use(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
+    """Run Antigravity PreToolUse destructive command and write-scope lock guard."""
+    return _hooks_handle_hook_pre_tool_use(
+        config_path=config_path,
+        cfg_loader=load_config,
+        telemetry_emitter=emit_telemetry_event,
+        telemetry_resolver=resolve_telemetry_target,
+    )
+
+
+def handle_hook_post_tool_use(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
+    """Run Antigravity PostToolUse secret redaction, log truncation, and per-edit instant lint."""
+    return _hooks_handle_hook_post_tool_use(
+        config_path=config_path,
+        cfg_loader=load_config,
+        gate_runner=run_single_file_instant_gate,
+        telemetry_emitter=emit_telemetry_event,
+        telemetry_resolver=resolve_telemetry_target,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for podo-guard."""
     parser = argparse.ArgumentParser(prog="podo-guard.py")
@@ -4592,6 +4672,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--hook-pre-invocation",
         action="store_true",
         help="Run as Antigravity PreInvocation autopilot router hook",
+    )
+    parser.add_argument(
+        "--hook-session-start",
+        action="store_true",
+        help="Run as Antigravity SessionStart drift diagnostics hook",
+    )
+    parser.add_argument(
+        "--hook-pre-tool-use",
+        action="store_true",
+        help="Run as Antigravity PreToolUse destructive command and write-scope guard",
+    )
+    parser.add_argument(
+        "--hook-post-tool-use",
+        action="store_true",
+        help="Run as Antigravity PostToolUse redaction, truncation, and instant lint hook",
     )
 
     sub = parser.add_subparsers(dest="command")
@@ -4737,11 +4832,16 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
+    config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG_PATH
+    if args.hook_session_start:
+        return handle_hook_session_start(config_path=config_path)
     if args.hook_pre_invocation:
-        config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG_PATH
         return handle_hook_pre_invocation(config_path=config_path)
+    if args.hook_pre_tool_use:
+        return handle_hook_pre_tool_use(config_path=config_path)
+    if args.hook_post_tool_use:
+        return handle_hook_post_tool_use(config_path=config_path)
     if args.hook_stop:
-        config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG_PATH
         return handle_hook_stop(config_path=config_path)
     if args.command == "check":
         return cmd_check(args)

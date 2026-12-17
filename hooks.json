@@ -1,5 +1,16 @@
 {
+  "podo-session-health": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/podo-guard.py --hook-session-start",
+        "timeout": 8
+      }
+    ]
+  },
   "podo-autopilot-router": {
+    "enabled": true,
     "PreInvocation": [
       {
         "type": "command",
@@ -8,7 +19,38 @@
       }
     ]
   },
+  "podo-pre-tool-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/podo-guard.py --hook-pre-tool-use",
+            "timeout": 8
+          }
+        ]
+      }
+    ]
+  },
+  "podo-post-tool-guard": {
+    "enabled": true,
+    "PostToolUse": [
+      {
+        "matcher": "run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/podo-guard.py --hook-post-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "podo-deterministic-gate": {
+    "enabled": true,
     "Stop": [
       {
         "type": "command",

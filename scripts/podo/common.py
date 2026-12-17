@@ -28,6 +28,15 @@ def sanitize_identifier(raw: str) -> str:
     return cleaned[:96] or "session"
 
 
+def extract_conversation_ids(payload: dict[str, Any]) -> tuple[str, str, bool]:
+    """Return (conversation_id, root_conversation_id, is_subagent) from an Antigravity hook payload."""
+    conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
+    root_id = str(payload.get("rootConversationId") or payload.get("root_conversation_id") or "").strip()
+    effective_root = root_id or conv_id
+    is_subagent = bool(conv_id and root_id and root_id != conv_id)
+    return conv_id, effective_root, is_subagent
+
+
 def load_json_dict(path: Path | None) -> dict[str, Any]:
     """Load a JSON object from disk, returning an empty dict on failure."""
     if path is None or not path.is_file():

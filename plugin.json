@@ -1,14 +1,26 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "podo-stuff",
   "displayName": "Podo Stuff",
-  "description": "Deterministic code guardrails, dead-code checks, and phased parallel swarm workflows for Antigravity.",
-  "version": "1.4.0",
+  "description": "Deterministic code guardrails, dead-code checks, pre/post tool safety hooks, bundled verification subagents, and phased parallel swarm workflows for Antigravity.",
+  "version": "1.5.0",
   "author": {
     "name": "popododo",
     "url": "https://github.com/popododo0720"
   },
   "homepage": "https://github.com/popododo0720/podo-stuff",
   "repository": "https://github.com/popododo0720/podo-stuff",
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "guardrails",
+    "swarm",
+    "autopilot",
+    "verification",
+    "tla-plus",
+    "e2e",
+    "hooks"
+  ],
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/podo-setup Inspect live model quotas and configure my role routing",

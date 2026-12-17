@@ -17,6 +17,7 @@ from typing import Any
 from podo.common import (
     DEFAULT_CONFIG_PATH,
     PLUGIN_ROOT,
+    extract_conversation_ids,
     is_telemetry_enabled,
     load_effective_config,
     load_json_dict,
@@ -653,7 +654,8 @@ def evaluate_autopilot_decision_detailed(
             directive = (
                 f"[Podo Autopilot Router] {model_label} classified this request as SWARM (confidence={conf_pct}). "
                 f"Do NOT ask the user to type /podo-swarm; immediately read {swarm_skill_path} and execute on top of native Antigravity `swarm` "
-                "using the configured role models in podo-config.json and the 3-axis Verification Stack (`podo-guard.py verify-stack`, Browser QA, TLA+, Learn Loop)."
+                "using the configured role models in podo-config.json and the 3-axis Verification Stack (`podo-guard.py verify-stack`, Browser QA, TLA+, Learn Loop). "
+                "Bundled read-only `podo-scout` (`flash_lite`) and `podo-interrogator` (`pro`, read-only + shell verification) subagents are available alongside native `swarm`."
                 + arena_directive
                 + plan_mode_directive
             )
@@ -686,7 +688,8 @@ def evaluate_autopilot_decision_detailed(
                 f"[Podo Autopilot Router] {model_label} classified this request as BOOST (confidence={conf_pct}). "
                 "Apply rigorous deep analysis, adversarial scrutiny (security, race conditions, edge cases), multi-source research (`search_web` / `research` subagent), "
                 "and real Verification Stack proof (`podo-guard.py verify-stack`, Browser QA via `browser`, TLA+ TLC when stateful). "
-                "Mention `/boost` if the user wants Antigravity's native boost runtime."
+                "Use Antigravity's native `/boost` iterative implement -> challenge -> fix -> re-verify pipeline for hard single-module bugs, race conditions, or algorithms "
+                "(distinct from broad multi-file `/swarm`)."
             )
             effective_mode = "boost"
         elif mode == "goal":
@@ -789,6 +792,7 @@ def emit_autopilot_telemetry(
     target_path: Path | None,
     *,
     conversation_id: str,
+    root_conversation_id: str = "",
     model: str,
     decision: dict[str, Any],
     effective_mode: str,
@@ -807,6 +811,7 @@ def emit_autopilot_telemetry(
         "iso_ts": utc_now_iso(),
         "event": "autopilot_route",
         "conversation_id": conversation_id,
+        "root_conversation_id": root_conversation_id or conversation_id,
         "phase": "",
         "worker": "",
         "role": "autopilot",
@@ -844,6 +849,7 @@ def emit_autopilot_error_telemetry(
     target_path: Path | None,
     *,
     conversation_id: str,
+    root_conversation_id: str = "",
     model: str,
     error_kind: str,
     previous_mode: str,
@@ -860,6 +866,7 @@ def emit_autopilot_error_telemetry(
         "iso_ts": utc_now_iso(),
         "event": "autopilot_error",
         "conversation_id": conversation_id,
+        "root_conversation_id": root_conversation_id or conversation_id,
         "phase": "",
         "worker": "",
         "role": "autopilot",
@@ -935,6 +942,11 @@ def handle_hook_pre_invocation(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         print("{}")
         return 0
 
+    conv_id, root_conv_id, is_subagent = extract_conversation_ids(payload)
+    if is_subagent:
+        print("{}")
+        return 0
+
     cfg = load_effective_config(config_path)
     ap_cfg = get_autopilot_config(cfg)
     if not ap_cfg.get("enabled", True):
@@ -974,7 +986,6 @@ def handle_hook_pre_invocation(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         print("{}")
         return 0
 
-    conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
     artifact_raw = payload.get("artifactDirectoryPath") or payload.get("artifact_directory_path") or ""
     artifact_dir = (
         Path(artifact_raw.strip()).resolve()
@@ -1026,6 +1037,7 @@ def handle_hook_pre_invocation(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
             cfg,
             telemetry_target,
             conversation_id=conv_id,
+            root_conversation_id=root_conv_id,
             model=model_name,
             error_kind=error_kind or "api_error",
             previous_mode=previous_mode,
@@ -1064,6 +1076,7 @@ def handle_hook_pre_invocation(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         cfg,
         telemetry_target,
         conversation_id=conv_id,
+        root_conversation_id=root_conv_id,
         model=model_name,
         decision=decision,
         effective_mode=effective_mode,

@@ -1,8 +1,8 @@
 {
   "default_roles": {
     "scout": "gemini-4-hydrogen-medium",
-    "builder": "gemini-pro-orchestrator-neon",
-    "arena_a": "gemini-pro-orchestrator-neon",
+    "builder": "gemini-4-neon-high",
+    "arena_a": "gemini-4-neon-high",
     "arena_b": "claude-opus-5-5-medium",
     "interrogator": "claude-opus-5-5-medium",
     "monitor": "gemini-4-hydrogen-low"
@@ -12,6 +12,14 @@
     "per_task_deterministic_script": true,
     "dead_code_check": true,
     "anti_tamper_check": true,
+    "session_start_doctor": true,
+    "pre_tool_guard": true,
+    "pre_tool_destructive_guard": true,
+    "pre_tool_write_scope": true,
+    "post_tool_guard": true,
+    "post_tool_redact_secrets": true,
+    "post_tool_instant_lint": true,
+    "post_tool_truncate_chars": 24000,
     "interrogator_cadence": "per_dag_phase",
     "max_rejects_before_escalation": 2,
     "escalation_role": "interrogator",

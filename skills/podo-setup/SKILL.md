@@ -15,19 +15,22 @@ Manage effective `podo-stuff` configuration dynamically using live Antigravity m
 
 ## Roles
 
-| Role | Purpose |
-| :--- | :--- |
-| `scout` | Fast codebase exploration and dependency mapping |
-| `builder` | Parallel implementation workers (`workspace: "share"`) |
-| `arena_a` | Primary contender in Arena bake-offs |
-| `arena_b` | Independent cross-pool contender in Arena bake-offs |
-| `interrogator` | Per-DAG-Phase context-isolated batch verifier and structural enforcer |
-| `monitor` | Low-cost swarm stall watcher |
+| Role | Purpose | Default Model |
+| :--- | :--- | :--- |
+| `scout` | Fast codebase exploration and dependency mapping (or bundled `podo-scout`) | `gemini-4-hydrogen-medium` |
+| `builder` | Parallel implementation workers (`workspace: "share"`; single-model avoids nested Orchestrator overhead) | `gemini-4-neon-high` |
+| `arena_a` | Primary contender in Arena bake-offs | `gemini-4-neon-high` |
+| `arena_b` | Independent cross-pool contender in Arena bake-offs | `claude-opus-5-5-medium` |
+| `interrogator` | Per-DAG-Phase context-isolated batch verifier (`podo-interrogator`) | `claude-opus-5-5-medium` |
+| `monitor` | Low-cost swarm stall watcher | `gemini-4-hydrogen-low` |
 
 ## Gates, Escalation, Trust & Rule Evolution
 
 - `gates.stop_hook_mode`: `enforce` (blocks Stop on violations), `observe` (logs warnings without blocking), or `off`.
-- `gates.max_rejects_before_escalation` (`2`) & `gates.escalation_role` (`"interrogator"`): After 2 consecutive `[reject]` cycles on the same task, `/podo-swarm` escalates the stuck worker in-place via `swarm{action: "model", name: "<builder>", model: "<roles[gates.escalation_role]>"}` or adaptively replans (Arena mode / DAG node split).
+- `gates.session_start_doctor`: `true`/`false` — checks stale `gemini-decision-1` overrides and untrusted `.podo/checks.json` once at `SessionStart` (0 tokens when healthy).
+- `gates.pre_tool_guard`, `gates.pre_tool_destructive_guard`, `gates.pre_tool_write_scope`: `PreToolUse` guards blocking destructive shell commands (`deny` / `force_ask`) and enforcing `PODO_ALLOWED_FILES` / DAG Write-Scope Locks before edits execute.
+- `gates.post_tool_guard`, `gates.post_tool_redact_secrets`, `gates.post_tool_instant_lint`, `gates.post_tool_truncate_chars`: `PostToolUse` (`overwriteResult`) secret redaction, oversized `run_command` log compression (default `24000` chars), and immediate per-edit lint warnings.
+- `gates.max_rejects_before_escalation` (`2`) & `gates.escalation_role` (`"interrogator"`): After 2 consecutive `[reject]` cycles on the same task, `/podo-swarm` escalates the stuck worker in-place via `swarm{action: "model", name: "<builder>|all", model: "<roles[gates.escalation_role]>"}` or adaptively replans (Arena mode / DAG node split).
 - **Opt-In `.podo/checks.json` Trust (`trust`)**: `required_command` shell hooks in `.podo/checks.json` are skipped unless that file's SHA-256 hash is approved in `$PLUGIN_DATA/trusted-checks.json` (or `~/.config/podo-stuff/trusted-checks.json`) via `podo-guard.py trust --repo <repo>` (or `PODO_TRUST_CHECKS=1`). Rules created with `podo-guard.py codify` are trusted automatically.
 - **Closed-Loop Rule Evolution (`evolve`)**: `podo-guard.py evolve --repo <repo>` analyzes historical gate-failure telemetry (`--min-count`, `--stale-days`, `--json`) to suggest recurring-defect rules to `codify` and flag stale checks without creating `.podo/`.
 
@@ -44,7 +47,7 @@ Manage effective `podo-stuff` configuration dynamically using live Antigravity m
 
 ## Autopilot Router (`PreInvocation` + `gemini-decision-2`)
 
-`podo-config.json` includes `"autopilot"` settings for automatic intent routing via the Gemini Decisions API (`gemini-decision-2`, 0 output tokens, full `[0, 1]` `noul` probabilities, spread-aware `score` confidence):
+`podo-config.json` includes `"autopilot"` settings for automatic intent routing via the Gemini Decisions API (`gemini-decision-2`, 0 output tokens, full `[0, 1]` `noul` probabilities, spread-aware `score` confidence); native subagents (`rootConversationId != conversationId`) skip Autopilot automatically:
 
 - `autopilot.enabled`: Toggle the `PreInvocation` router (`true` / `false`, or `PODO_AUTOPILOT=off` per session).
 - `autopilot.model`: Decisions model ID (`gemini-decision-2` by default).
@@ -80,10 +83,10 @@ Manage effective `podo-stuff` configuration dynamically using live Antigravity m
      python3 $PODO_GUARD doctor --repo .
      python3 $PODO_GUARD config --show
      ```
-   - Read `roles`, `default_roles`, `gates` (`stop_hook_mode`, `dead_code_check`, `anti_tamper_check`, `max_rejects_before_escalation`, `escalation_role`), `autopilot` (`enabled`, `model`, `complexity_confidence_min`, `error_loop_threshold`), `autopilot_api_key_ready`, and `telemetry` (`role_avg_tokens`, `anomaly_thresholds`) dynamically from the JSON output.
+   - Read `roles`, `default_roles`, `gates` (`stop_hook_mode`, `dead_code_check`, `anti_tamper_check`, `session_start_doctor`, `pre_tool_guard`, `post_tool_guard`, `post_tool_redact_secrets`, `post_tool_instant_lint`, `post_tool_truncate_chars`, `max_rejects_before_escalation`, `escalation_role`), `autopilot` (`enabled`, `model`, `complexity_confidence_min`, `error_loop_threshold`), `autopilot_api_key_ready`, `agents` (from `doctor`), and `telemetry` (`role_avg_tokens`, `anomaly_thresholds`) dynamically from the JSON output.
 3. **Present Routing, Gate & Telemetry Summary**:
    - Show the user a concise markdown table with each role (`scout`, `builder`, `arena_a`, `arena_b`, `interrogator`, `monitor`), its active model ID (or fallback chain) from `roles`, its default model ID from `default_roles`, its `telemetry.role_avg_tokens` baseline, and its live `quota_remaining` / reset window.
-   - Display `gates.stop_hook_mode` (`enforce`, `observe`, or `off`), `gates.dead_code_check`, `gates.anti_tamper_check`, `gates.max_rejects_before_escalation` / `gates.escalation_role`, `autopilot.model`, `autopilot.error_loop_threshold`, `telemetry.enabled`, and `telemetry.anomaly_thresholds`.
+   - Display `gates.stop_hook_mode` (`enforce`, `observe`, or `off`), `gates.dead_code_check`, `gates.anti_tamper_check`, `gates.session_start_doctor`, `gates.pre_tool_guard`, `gates.post_tool_guard`, `gates.max_rejects_before_escalation` / `gates.escalation_role`, `autopilot.model`, `autopilot.error_loop_threshold`, `telemetry.enabled`, and `telemetry.anomaly_thresholds`.
 4. **Apply Changes (When Requested)**:
    - Override any role ad hoc or assign a comma-separated fallback chain (writes to persistent user config in `$PLUGIN_DATA/podo-config.json` or `~/.config/podo-stuff/podo-config.json`; verify `<model_id>` exists in `swarm{action: "models", all: true}` first):
      ```bash
