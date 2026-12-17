@@ -41,6 +41,7 @@ from podo.autopilot import (
 from podo.common import (
     DEFAULT_CONFIG_PATH,
     PLUGIN_ROOT,
+    extract_conversation_ids,
     is_checks_file_trusted,
     is_telemetry_enabled,
     load_effective_config,
@@ -50,12 +51,35 @@ from podo.common import (
     trust_checks_file,
     utc_now_iso,
 )
+from podo.doctor import (
+    format_doctor_report,
+    format_pr_receipt,
+    run_doctor,
+)
+from podo.gates import (
+    check_brace_anti_tamper,
+    check_python_anti_tamper,
+    check_write_scope,
+    resolve_worker_allowed_files,
+)
+from podo.hooks import (
+    evaluate_destructive_command,
+    evaluate_pre_edit_write_scope,
+    handle_hook_post_tool_use as _hooks_handle_hook_post_tool_use,
+    handle_hook_pre_tool_use as _hooks_handle_hook_pre_tool_use,
+    handle_hook_session_start as _hooks_handle_hook_session_start,
+    normalize_hook_rel_path,
+    redact_secrets,
+    truncate_oversized_output,
+)
 from podo.verify import (
     build_verification_stack_plan,
     detect_e2e_suite,
     detect_frontend_changes,
     detect_stateful_changes,
     detect_tla_specs,
+    find_e2e_command,
+    find_tlc_command,
     format_verification_stack_report,
     run_e2e_checks,
     run_tla_checks,
@@ -78,9 +102,26 @@ __all__ = [
     "detect_frontend_changes",
     "detect_stateful_changes",
     "detect_tla_specs",
+    "find_e2e_command",
+    "find_tlc_command",
     "format_verification_stack_report",
     "run_e2e_checks",
     "run_tla_checks",
+    "check_brace_anti_tamper",
+    "check_python_anti_tamper",
+    "check_write_scope",
+    "resolve_worker_allowed_files",
+    "evaluate_destructive_command",
+    "evaluate_pre_edit_write_scope",
+    "handle_hook_post_tool_use",
+    "handle_hook_pre_tool_use",
+    "handle_hook_session_start",
+    "redact_secrets",
+    "truncate_oversized_output",
+    "format_doctor_report",
+    "format_pr_receipt",
+    "run_doctor",
+    "extract_conversation_ids",
     "is_checks_file_trusted",
     "is_telemetry_enabled",
     "load_effective_config",
@@ -97,8 +138,8 @@ DEFAULT_ALLOW_TAGS = ("WHY:", "INVARIANT:", "SAFETY:", "NOTE(popododo):")
 
 DEFAULT_ROLES: dict[str, str] = {
     "scout": "gemini-4-hydrogen-medium",
-    "builder": "gemini-pro-orchestrator-neon",
-    "arena_a": "gemini-pro-orchestrator-neon",
+    "builder": "gemini-4-neon-high",
+    "arena_a": "gemini-4-neon-high",
     "arena_b": "claude-opus-5-5-medium",
     "interrogator": "claude-opus-5-5-medium",
     "monitor": "gemini-4-hydrogen-low",
@@ -263,6 +304,15 @@ def default_config() -> dict[str, Any]:
             "stop_hook_mode": "enforce",
             "per_task_deterministic_script": True,
             "dead_code_check": True,
+            "anti_tamper_check": True,
+            "session_start_doctor": True,
+            "pre_tool_guard": True,
+            "pre_tool_destructive_guard": True,
+            "pre_tool_write_scope": True,
+            "post_tool_guard": True,
+            "post_tool_redact_secrets": True,
+            "post_tool_instant_lint": True,
+            "post_tool_truncate_chars": 24000,
             "interrogator_cadence": "per_dag_phase",
             "max_rejects_before_escalation": 2,
             "escalation_role": "interrogator",
@@ -310,6 +360,14 @@ def is_dead_code_check_enabled(cfg: dict[str, Any]) -> bool:
     return True
 
 
+def is_anti_tamper_check_enabled(cfg: dict[str, Any]) -> bool:
+    """Return whether the deterministic anti-tamper gate is enabled."""
+    gates = cfg.get("gates", {})
+    if isinstance(gates, dict) and "anti_tamper_check" in gates:
+        return bool(gates["anti_tamper_check"])
+    return True
+
+
 def get_role_avg_tokens(cfg: dict[str, Any]) -> dict[str, int]:
     """Return per-role average token estimates merged with defaults."""
     merged = dict(DEFAULT_TELEMETRY_ROLE_AVG_TOKENS)
@@ -336,16 +394,29 @@ def get_anomaly_thresholds(cfg: dict[str, Any]) -> dict[str, float]:
     return merged
 
 
-def get_role_model(cfg: dict[str, Any], role: str) -> str:
-    """Return configured model id for a role, or empty string if unknown."""
+def get_role_model_chain(cfg: dict[str, Any], role: str) -> list[str]:
+    """Return configured fallback model chain for a role, or default single-item list."""
     if not role:
-        return ""
+        return []
     roles = cfg.get("roles", {})
-    if isinstance(roles, dict):
-        model = roles.get(role)
-        if isinstance(model, str) and model.strip():
-            return model.strip()
-    return DEFAULT_ROLES.get(role, "")
+    if isinstance(roles, dict) and role in roles:
+        raw_val = roles.get(role)
+        if isinstance(raw_val, list):
+            chain = [str(item).strip() for item in raw_val if isinstance(item, str) and item.strip()]
+            if chain:
+                return chain
+        elif isinstance(raw_val, str) and raw_val.strip():
+            chain = [part.strip() for part in raw_val.split(",") if part.strip()]
+            if chain:
+                return chain
+    default_val = DEFAULT_ROLES.get(role, "")
+    return [default_val] if default_val else []
+
+
+def get_role_model(cfg: dict[str, Any], role: str) -> str:
+    """Return primary configured model id for a role, or empty string if unknown."""
+    chain = get_role_model_chain(cfg, role)
+    return chain[0] if chain else ""
 
 
 def resolve_stop_hook_mode(cfg: dict[str, Any]) -> str:
@@ -416,7 +487,7 @@ def is_allowed_comment(
 
     return (
         False,
-        "Remove inline narration comment or prefix non-obvious constraint with "
+        "Remove inline narration comment; if this documents a non-obvious external protocol/platform constraint, preserve it with "
         + " / ".join(f"'{t}'" for t in allow_tags[:3]),
         False,
     )
@@ -980,6 +1051,8 @@ def check_python_dead_code(
     rel_path: str,
     added_lines: dict[int, str],
     full_source: str | None,
+    *,
+    full_file: bool = False,
 ) -> list[str]:
     """Run deterministic Python AST dead-code checks for unreachable statements, unused imports, and unused private helpers."""
     violations: list[str] = []
@@ -1002,6 +1075,7 @@ def check_python_dead_code(
     all_exports = extract_all_exports(tree)
     is_init_file = Path(rel_path).name == "__init__.py"
     module_loaded, _ = collect_loaded_names(tree)
+    enforce_added_scope = full_source is not None and not full_file
 
     def map_line(ast_line: int) -> int:
         if ordered_line_nos is None:
@@ -1016,6 +1090,9 @@ def check_python_dead_code(
             if term_name is not None and idx + 1 < len(stmts):
                 next_stmt = stmts[idx + 1]
                 actual_line = map_line(next_stmt.lineno)
+                stmt_line = map_line(stmt.lineno)
+                if enforce_added_scope and actual_line not in added_lines and stmt_line not in added_lines:
+                    break
                 violations.append(
                     f"[DEAD-CODE] {rel_path}:{actual_line}: Unreachable statement immediately following '{term_name}'"
                 )
@@ -1080,12 +1157,13 @@ def check_python_dead_code(
                     and not stmt.decorator_list
                     and fn_name not in all_exports
                 ):
-                    other_loaded, other_attrs = collect_loaded_names(tree, exclude_node=stmt)
-                    if fn_name not in other_loaded and fn_name not in other_attrs:
-                        actual_line = map_line(stmt.lineno)
-                        violations.append(
-                            f"[DEAD-CODE] {rel_path}:{actual_line}: Unused private helper function '{fn_name}'"
-                        )
+                    actual_line = map_line(stmt.lineno)
+                    if not enforce_added_scope or actual_line in added_lines:
+                        other_loaded, other_attrs = collect_loaded_names(tree, exclude_node=stmt)
+                        if fn_name not in other_loaded and fn_name not in other_attrs:
+                            violations.append(
+                                f"[DEAD-CODE] {rel_path}:{actual_line}: Unused private helper function '{fn_name}'"
+                            )
                 walk_scope(stmt.body, in_type_checking, False, stmt)
                 continue
 
@@ -1201,8 +1279,10 @@ def run_comment_and_dead_code_gates(
     base_ref: str | None = None,
     file_filter: set[str] | None = None,
     dead_code_enabled: bool = True,
+    anti_tamper_enabled: bool = True,
+    full_file: bool = False,
 ) -> list[str]:
-    """Run deterministic narration-comment and Python AST dead-code checks across diff or workspace changes."""
+    """Run deterministic narration-comment, anti-tamper, and Python AST dead-code checks across changes."""
     violations: list[str] = []
     if diff_text is not None:
         added_by_file = parse_unified_diff(diff_text)
@@ -1235,11 +1315,15 @@ def run_comment_and_dead_code_gates(
         if suffix in PYTHON_EXTENSIONS:
             violations.extend(check_python_comments(rel_path, added_lines, full_source, allow_tags))
             if dead_code_enabled:
-                violations.extend(check_python_dead_code(rel_path, added_lines, full_source))
+                violations.extend(check_python_dead_code(rel_path, added_lines, full_source, full_file=full_file))
+            if anti_tamper_enabled:
+                violations.extend(check_python_anti_tamper(rel_path, added_lines, full_source, allow_tags))
         elif suffix in SHELL_EXTENSIONS:
             violations.extend(check_shell_comments(rel_path, added_lines, allow_tags))
         elif suffix in BRACE_EXTENSIONS:
             violations.extend(check_brace_comments(rel_path, added_lines, full_source, allow_tags))
+            if anti_tamper_enabled:
+                violations.extend(check_brace_anti_tamper(rel_path, added_lines, full_source, allow_tags))
     return violations
 
 
@@ -1512,6 +1596,10 @@ def classify_violation_gate(violations: list[str]) -> str:
             tags.add("no_comments")
         elif line.startswith("[DEAD-CODE]"):
             tags.add("dead_code")
+        elif line.startswith("[ANTI-TAMPER]"):
+            tags.add("anti_tamper")
+        elif line.startswith("[WRITE-SCOPE]"):
+            tags.add("write_scope")
         elif line.startswith("[STRUCTURAL-CHECK"):
             tags.add("structural")
         elif line.startswith("[VERIFY-SCRIPT]"):
@@ -1557,6 +1645,7 @@ def emit_telemetry_event(
     event: str,
     *,
     conversation_id: str = "",
+    root_conversation_id: str = "",
     phase: str = "",
     worker: str = "",
     role: str = "",
@@ -1575,6 +1664,7 @@ def emit_telemetry_event(
         "iso_ts": utc_now_iso(),
         "event": event,
         "conversation_id": conversation_id,
+        "root_conversation_id": root_conversation_id or conversation_id,
         "phase": phase,
         "worker": worker,
         "role": role,
@@ -2111,14 +2201,19 @@ def discover_observability_paths(
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    """Execute deterministic comment, AST dead-code, structural check, and optional verify.sh gates."""
+    """Execute deterministic comment, AST dead-code, anti-tamper, write-scope, and structural checks."""
     t0 = time.monotonic()
     repo = Path(args.repo).resolve()
     cfg = load_config(Path(args.config).resolve() if args.config else DEFAULT_CONFIG_PATH)
     allow_tags = get_allow_tags(cfg)
     dead_code_enabled = is_dead_code_check_enabled(cfg)
+    anti_tamper_enabled = is_anti_tamper_check_enabled(cfg)
+    full_file = bool(getattr(args, "full_file", False))
     diff_text = resolve_diff_text_arg(args.diff_text)
     file_filter = parse_files_csv(args.files, repo)
+    phase = (args.phase or os.environ.get("PODO_PHASE", "")).strip()
+    worker = (args.worker or os.environ.get("PODO_WORKER", "")).strip()
+    role = (args.role or os.environ.get("PODO_ROLE", "")).strip().lower()
 
     violations: list[str] = []
     violations.extend(
@@ -2129,8 +2224,28 @@ def cmd_check(args: argparse.Namespace) -> int:
             base_ref=args.base,
             file_filter=file_filter,
             dead_code_enabled=dead_code_enabled,
+            anti_tamper_enabled=anti_tamper_enabled,
+            full_file=full_file,
         )
     )
+    allowed_patterns: list[str] = []
+    allowed_files_arg = getattr(args, "allowed_files", None)
+    if allowed_files_arg:
+        allowed_patterns = [p.strip() for p in str(allowed_files_arg).split(",") if p.strip()]
+    elif getattr(args, "state_file", None) and worker:
+        allowed_patterns = resolve_worker_allowed_files(Path(args.state_file).resolve(), worker, phase=phase)
+    if allowed_patterns:
+        if diff_text is not None:
+            scope_map = parse_unified_diff(diff_text)
+            if file_filter is not None:
+                scope_map = {k: v for k, v in scope_map.items() if k in file_filter}
+            scope_changed = sorted(scope_map.keys())
+        elif file_filter is not None:
+            scope_changed = sorted(file_filter)
+        else:
+            scope_changed = sorted(collect_git_added_lines(repo, base_ref=args.base).keys())
+        violations.extend(check_write_scope(scope_changed, allowed_patterns))
+
     violations.extend(run_codified_checks(repo, file_filter=file_filter))
     if args.run_verify:
         violations.extend(run_verify_script(repo))
@@ -2149,9 +2264,6 @@ def cmd_check(args: argparse.Namespace) -> int:
         outcome = "fail"
         exit_code = 1
 
-    phase = (args.phase or os.environ.get("PODO_PHASE", "")).strip()
-    worker = (args.worker or os.environ.get("PODO_WORKER", "")).strip()
-    role = (args.role or os.environ.get("PODO_ROLE", "")).strip().lower()
     conv_id = os.environ.get("PODO_CONVERSATION_ID", "").strip()
     telemetry_target = resolve_telemetry_target(explicit_path=args.telemetry_file, repo=repo)
     emit_telemetry_event(
@@ -2191,7 +2303,7 @@ def cmd_verify_stack(args: argparse.Namespace) -> int:
     if file_filter is not None:
         changed_files = sorted(file_filter)
     else:
-        added_lines, _ = collect_git_added_lines(repo, base_ref=args.base)
+        added_lines = collect_git_added_lines(repo, base_ref=args.base)
         changed_files = sorted(added_lines.keys())
 
     telemetry_paths = collect_telemetry_paths(repo=repo, explicit_path=args.telemetry_file)
@@ -2216,6 +2328,121 @@ def cmd_verify_stack(args: argparse.Namespace) -> int:
     else:
         print(format_verification_stack_report(plan))
     return 1 if plan["violations"] else 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Inspect environment readiness, config overrides, hooks, and verification tools."""
+    repo = Path(args.repo).resolve()
+    explicit_cfg = Path(args.config).resolve() if getattr(args, "config", None) else None
+    config_path = explicit_cfg if explicit_cfg is not None else DEFAULT_CONFIG_PATH
+    cfg = load_config(config_path)
+    report = run_doctor(repo, config_path, cfg, explicit_config=explicit_cfg is not None)
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(format_doctor_report(report))
+    if not report["ok"]:
+        return 1
+    if getattr(args, "strict", False) and report["warnings"]:
+        return 1
+    return 0
+
+
+def cmd_pr_receipt(args: argparse.Namespace) -> int:
+    """Generate a commit-bound verification receipt for pull request descriptions."""
+    repo = Path(args.repo).resolve()
+    cfg = load_config(Path(args.config).resolve() if getattr(args, "config", None) else DEFAULT_CONFIG_PATH)
+    allow_tags = get_allow_tags(cfg)
+    dead_code_enabled = is_dead_code_check_enabled(cfg)
+    anti_tamper_enabled = is_anti_tamper_check_enabled(cfg)
+    file_filter = parse_files_csv(getattr(args, "files", None), repo)
+
+    git_errors: list[str] = []
+    if file_filter is not None:
+        changed_files = sorted(file_filter)
+    else:
+        added_lines = collect_git_added_lines(repo, base_ref=getattr(args, "base", None), errors=git_errors)
+        changed_files = sorted(added_lines.keys())
+
+    violations: list[str] = list(git_errors)
+    if not git_errors:
+        violations.extend(
+            run_comment_and_dead_code_gates(
+                repo,
+                allow_tags,
+                base_ref=getattr(args, "base", None),
+                file_filter=file_filter,
+                dead_code_enabled=dead_code_enabled,
+                anti_tamper_enabled=anti_tamper_enabled,
+            )
+        )
+        violations.extend(run_codified_checks(repo, file_filter=file_filter))
+
+    telemetry_paths = collect_telemetry_paths(repo=repo)
+    evolve_report = analyze_rule_evolution(repo, telemetry_paths, min_count=3, stale_days=30)
+    verification_stack = build_verification_stack_plan(
+        repo,
+        changed_files,
+        run_tla=bool(getattr(args, "run_tla", False)),
+        run_e2e=bool(getattr(args, "run_e2e", False)),
+        evolve_report=evolve_report,
+    )
+
+    commit_sha = "unknown"
+    if (repo / ".git").exists():
+        sha_proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if sha_proc.returncode == 0 and sha_proc.stdout.strip():
+            commit_sha = sha_proc.stdout.strip()
+
+    dag_summary: dict[str, int] | None = None
+    state_arg = getattr(args, "state_file", None)
+    state_path = Path(state_arg).resolve() if state_arg else None
+    if state_path is None:
+        discovered_state, _, _ = discover_observability_paths(repo)
+        state_path = discovered_state
+    if state_path is not None and state_path.is_file():
+        state_data = load_json_dict(state_path)
+        phases = state_data.get("phases")
+        if isinstance(phases, list):
+            total_nodes = 0
+            verified_nodes = 0
+            total_calls = 0
+            for ph in phases:
+                if not isinstance(ph, dict):
+                    continue
+                total_calls += int(ph.get("interrogator_calls") or 0)
+                nodes = ph.get("nodes")
+                if isinstance(nodes, list):
+                    total_nodes += len(nodes)
+                    verified_nodes += sum(1 for n in nodes if isinstance(n, dict) and n.get("status") == "verified")
+            dag_summary = {
+                "phases": len(phases),
+                "nodes": total_nodes,
+                "verified_nodes": verified_nodes,
+                "interrogator_calls": total_calls,
+            }
+
+    receipt = {
+        "commit": commit_sha,
+        "base_ref": getattr(args, "base", None) or "HEAD",
+        "changed_files": changed_files,
+        "violations": violations,
+        "verification_stack": verification_stack,
+        "dag_summary": dag_summary,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(receipt, indent=2, ensure_ascii=False))
+    else:
+        print(format_pr_receipt(receipt))
+    if any(v.startswith("[GIT-BASE]") for v in violations):
+        return 1
+    return 0
 
 
 def cmd_codify(args: argparse.Namespace) -> int:
@@ -2360,6 +2587,8 @@ def normalize_phases(raw: Any, now: str | None = None) -> list[dict[str, Any]]:
                 "finished_at": n_finished,
                 "duration_s": node.get("duration_s"),
             }
+            if isinstance(node.get("allowed_files"), list):
+                node_entry["allowed_files"] = [str(f) for f in node.get("allowed_files", [])]
             apply_status_timestamps(node_entry, n_status, ts_now)
             if node_entry["started_at"] and not ph_started:
                 ph_started = node_entry["started_at"]
@@ -3549,7 +3778,14 @@ def cmd_config(args: argparse.Namespace) -> int:
         if not role or not model:
             print(f"Error: --set expects non-empty role=model, got '{assignment}'", file=sys.stderr)
             return 2
-        cfg.setdefault("roles", {})[role] = model
+        if "," in model:
+            parts = [p.strip() for p in model.split(",")]
+            if any(not p for p in parts):
+                print(f"Error: --set fallback chain contains empty model in '{assignment}'", file=sys.stderr)
+                return 2
+            cfg.setdefault("roles", {})[role] = parts
+        else:
+            cfg.setdefault("roles", {})[role] = model
         changed = True
 
     if args.mode:
@@ -3558,6 +3794,15 @@ def cmd_config(args: argparse.Namespace) -> int:
 
     if getattr(args, "autopilot", None):
         cfg.setdefault("autopilot", dict(DEFAULT_AUTOPILOT_CONFIG))["enabled"] = args.autopilot == "on"
+        changed = True
+
+    autopilot_model = getattr(args, "autopilot_model", None)
+    if isinstance(autopilot_model, str):
+        cleaned_ap_model = autopilot_model.strip()
+        if not cleaned_ap_model:
+            print("Error: --autopilot-model expects a non-empty model id", file=sys.stderr)
+            return 2
+        cfg.setdefault("autopilot", dict(DEFAULT_AUTOPILOT_CONFIG))["model"] = cleaned_ap_model
         changed = True
 
     if changed:
@@ -4254,6 +4499,7 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
 
     allow_tags = get_allow_tags(cfg)
     dead_code_enabled = is_dead_code_check_enabled(cfg)
+    anti_tamper_enabled = is_anti_tamper_check_enabled(cfg)
     deadline = time.monotonic() + 10.0
 
     violations: list[str] = []
@@ -4288,13 +4534,14 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
                     allow_tags,
                     file_filter=target_filter,
                     dead_code_enabled=dead_code_enabled,
+                    anti_tamper_enabled=anti_tamper_enabled,
                 )
             )
             violations.extend(
                 run_codified_checks(target_repo, cmd_timeout=8, deadline=deadline, file_filter=target_filter)
             )
 
-    conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
+    conv_id, root_conv_id, _ = extract_conversation_ids(payload)
     artifact_raw = payload.get("artifactDirectoryPath") or payload.get("artifact_directory_path") or ""
     artifact_dir = (
         Path(artifact_raw.strip()).resolve()
@@ -4310,6 +4557,7 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
         telemetry_target,
         "hook_stop",
         conversation_id=conv_id,
+        root_conversation_id=root_conv_id,
         phase=os.environ.get("PODO_PHASE", "").strip(),
         worker=os.environ.get("PODO_WORKER", "").strip(),
         role=role,
@@ -4365,6 +4613,56 @@ def handle_hook_stop(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
     return 0
 
 
+def run_single_file_instant_gate(repo: Path, cfg: dict[str, Any], abs_target: Path) -> list[str]:
+    """Run diff-scoped comment, dead-code, and anti-tamper gates on one edited source file."""
+    target_repo = repo if (repo / ".git").exists() else find_git_root(abs_target)
+    if target_repo is None:
+        return []
+    rel_in_repo = normalize_hook_rel_path(str(abs_target), target_repo)
+    if rel_in_repo is None or Path(rel_in_repo).suffix.lower() not in SOURCE_EXTENSIONS:
+        return []
+    allow_tags = get_allow_tags(cfg)
+    dead_code_enabled = is_dead_code_check_enabled(cfg)
+    anti_tamper_enabled = is_anti_tamper_check_enabled(cfg)
+    return run_comment_and_dead_code_gates(
+        target_repo,
+        allow_tags,
+        file_filter={rel_in_repo},
+        dead_code_enabled=dead_code_enabled,
+        anti_tamper_enabled=anti_tamper_enabled,
+    )
+
+
+def handle_hook_session_start(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
+    """Run Antigravity SessionStart diagnostics hook using podo-guard doctor checks."""
+    return _hooks_handle_hook_session_start(
+        config_path=config_path,
+        cfg_loader=load_config,
+        doctor_runner=run_doctor,
+    )
+
+
+def handle_hook_pre_tool_use(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
+    """Run Antigravity PreToolUse destructive command and write-scope lock guard."""
+    return _hooks_handle_hook_pre_tool_use(
+        config_path=config_path,
+        cfg_loader=load_config,
+        telemetry_emitter=emit_telemetry_event,
+        telemetry_resolver=resolve_telemetry_target,
+    )
+
+
+def handle_hook_post_tool_use(config_path: Path = DEFAULT_CONFIG_PATH) -> int:
+    """Run Antigravity PostToolUse secret redaction, log truncation, and per-edit instant lint."""
+    return _hooks_handle_hook_post_tool_use(
+        config_path=config_path,
+        cfg_loader=load_config,
+        gate_runner=run_single_file_instant_gate,
+        telemetry_emitter=emit_telemetry_event,
+        telemetry_resolver=resolve_telemetry_target,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for podo-guard."""
     parser = argparse.ArgumentParser(prog="podo-guard.py")
@@ -4375,6 +4673,21 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run as Antigravity PreInvocation autopilot router hook",
     )
+    parser.add_argument(
+        "--hook-session-start",
+        action="store_true",
+        help="Run as Antigravity SessionStart drift diagnostics hook",
+    )
+    parser.add_argument(
+        "--hook-pre-tool-use",
+        action="store_true",
+        help="Run as Antigravity PreToolUse destructive command and write-scope guard",
+    )
+    parser.add_argument(
+        "--hook-post-tool-use",
+        action="store_true",
+        help="Run as Antigravity PostToolUse redaction, truncation, and instant lint hook",
+    )
 
     sub = parser.add_subparsers(dest="command")
 
@@ -4383,6 +4696,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--diff-text", help="Unified diff file path, '-' for stdin, or raw diff string")
     p_check.add_argument("--base", help="Git base ref for inspecting committed + workspace changes")
     p_check.add_argument("--files", help="Comma-separated repo-relative paths to scope checks to")
+    p_check.add_argument("--allowed-files", help="Comma-separated allowed file/glob write-scope patterns")
+    p_check.add_argument("--state-file", help="Optional podo-dag.state.json path for resolving --worker write scope")
+    p_check.add_argument("--full-file", action="store_true", help="Scan entire Python files for dead code instead of diff-only")
     p_check.add_argument("--mode", choices=("enforce", "observe"), default="enforce", help="Enforcement mode")
     p_check.add_argument("--run-verify", action="store_true", help="Also execute .podo/verify.sh if present")
     p_check.add_argument("--run-tla", action="store_true", help="Also run TLC model checking on discovered .tla specs")
@@ -4406,6 +4722,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_vstack.add_argument("--e2e-strict-cache", action="store_true", help="Pass --strict-cache to `e2e run` for deterministic CI replay")
     p_vstack.add_argument("--telemetry-file", help="Optional JSONL telemetry log path for learn-loop evolution")
     p_vstack.add_argument("--json", action="store_true", help="Output Verification Stack plan as JSON")
+
+    p_doctor = sub.add_parser("doctor", help="Diagnose podo-stuff config, API readiness, hooks, and verification tools")
+    p_doctor.add_argument("--repo", default=".", help="Repository path to inspect")
+    p_doctor.add_argument("--json", action="store_true", help="Output diagnostics report as JSON")
+    p_doctor.add_argument("--strict", action="store_true", help="Exit non-zero if any warnings or errors are detected")
+
+    p_receipt = sub.add_parser("pr-receipt", help="Generate Markdown verification receipt for pull request descriptions")
+    p_receipt.add_argument("--repo", default=".", help="Repository path to inspect")
+    p_receipt.add_argument("--base", help="Git base ref for detecting changed files")
+    p_receipt.add_argument("--files", help="Comma-separated repo-relative paths to evaluate")
+    p_receipt.add_argument("--state-file", help="Optional podo-dag.state.json path for DAG summary")
+    p_receipt.add_argument("--run-tla", action="store_true", help="Run TLA+ checks when generating receipt")
+    p_receipt.add_argument("--run-e2e", action="store_true", help="Run e2e suite when generating receipt")
+    p_receipt.add_argument("--json", action="store_true", help="Output receipt data as JSON")
 
     p_codify = sub.add_parser("codify", help="Add a deterministic check to .podo/checks.json")
     p_codify.add_argument("--repo", default=".", help="Repository path")
@@ -4479,6 +4809,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--preset")
     p_cfg.add_argument("--mode", choices=VALID_STOP_MODES)
     p_cfg.add_argument("--autopilot", choices=("on", "off"))
+    p_cfg.add_argument("--autopilot-model", help="Set autopilot.model (e.g. gemini-decision-2)")
     p_cfg.add_argument("--set", action="append")
 
     return parser
@@ -4501,16 +4832,25 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
+    config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG_PATH
+    if args.hook_session_start:
+        return handle_hook_session_start(config_path=config_path)
     if args.hook_pre_invocation:
-        config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG_PATH
         return handle_hook_pre_invocation(config_path=config_path)
+    if args.hook_pre_tool_use:
+        return handle_hook_pre_tool_use(config_path=config_path)
+    if args.hook_post_tool_use:
+        return handle_hook_post_tool_use(config_path=config_path)
     if args.hook_stop:
-        config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG_PATH
         return handle_hook_stop(config_path=config_path)
     if args.command == "check":
         return cmd_check(args)
     if args.command == "verify-stack":
         return cmd_verify_stack(args)
+    if args.command == "doctor":
+        return cmd_doctor(args)
+    if args.command == "pr-receipt":
+        return cmd_pr_receipt(args)
     if args.command == "codify":
         return cmd_codify(args)
     if args.command == "trust":

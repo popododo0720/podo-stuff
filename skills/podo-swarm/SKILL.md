@@ -55,12 +55,16 @@ Resolve worker models strictly from `roles` (`scout`, `builder`, `arena_a`, `are
 
 ---
 
-## Step 1: Partition Disjoint Phases on Native Swarm
+## Step 1: Choose Orchestrator & Partition Disjoint Phases on Native Swarm
 
-1. **Scout only if unfamiliar**: Spawn 1–2 `scout` workers (`model: <roles.scout>`, `workspace: "inherit"`) to map target files, test commands, and ownership boundaries.
-2. **Disjoint file ownership**: Never let two `builder` workers in the same Phase edit the same file. Use `workspace: "share"` for concurrent authors, `channels` when > 6 workers span independent areas, `fork` when context is warm, and `narrator`/`monitor` when those native skills are available.
-3. **Optional Goldfish Plan Review**: For high-risk architectural swarms, run `egm-design`, `egm-zoom-out`, and `egm-implementation-readiness` in parallel before spawning builders.
-4. **Initialize Offline DAG Dashboard**:
+1. **Match the right native orchestrator**:
+   - Hard single-module bug, race condition, or subtle algorithm -> prefer native `/boost` (iterative implement -> challenge -> fix -> re-verify pipeline).
+   - Multi-milestone, long-horizon repo migration with scoping interview -> prefer native `/teamwork`.
+   - Broad multi-file parallel feature or refactor -> continue with `/podo-swarm`.
+2. **Scout only if unfamiliar**: Spawn 1–2 `podo-scout` workers (`agents/podo-scout/agent.md`, `flash_lite`, read-only `read_file` tool allowlist, `workspace: "inherit"`) to map target files, test commands, and ownership boundaries.
+3. **Disjoint file ownership**: Never let two `builder` workers in the same Phase edit the same file. Use `workspace: "share"` for concurrent authors (or fall back to `workspace: "inherit"` paired with strict `--state-file` / `--allowed-files` / `PODO_ALLOWED_FILES` real-time `PreToolUse` Write-Scope Lock on remote devbox VMs where `share`/`branch` is unavailable), `channels` when > 6 workers span independent areas, `fork` when context is warm, and `narrator`/`monitor` when those native skills are available.
+4. **Optional Goldfish Plan Review**: For high-risk architectural swarms, run `egm-design`, `egm-zoom-out`, and `egm-implementation-readiness` in parallel before spawning builders.
+5. **Initialize Offline DAG Dashboard**:
    ```bash
    python3 "$PODO_GUARD" dag init \
      --state-file "<artifact_dir>/podo-dag.state.json" \
@@ -74,17 +78,17 @@ Resolve worker models strictly from `roles` (`scout`, `builder`, `arena_a`, `are
 
 ## Step 2: Two-Tier Verification Cadence + 3-Axis Verification Stack
 
-### Tier 1 — Per-Task Deterministic Gate (0 LLM Tokens)
-Every `builder` (`model: <roles.builder>`, `workspace: "share"`) must:
-- Edit only its assigned files, obeying `no-comments` and `[DEAD-CODE]`.
-- Run `podo-guard.py check --repo . --base <BASE_SHA> --phase phase-N --worker <name> --role builder --run-verify` plus fast local tests, fixing all failures itself before posting.
+### Tier 1 — Per-Task Real-Time & Deterministic Gate (0 LLM Tokens)
+Every `builder` (`model: <roles.builder>`, `workspace: "share"` or `"inherit"` with `PreToolUse` + `check` Write-Scope Lock) must:
+- Edit only its assigned files, obeying `no-comments`, `[DEAD-CODE]`, `[ANTI-TAMPER]`, and `[WRITE-SCOPE]` (enforced immediately per edit via `PreToolUse` / `PostToolUse` `overwriteResult`).
+- Run `podo-guard.py check --repo . --base <BASE_SHA> --phase phase-N --worker <name> --role builder --state-file <artifact_dir>/podo-dag.state.json --run-verify` (or pass `--allowed-files "<globs>"`) plus fast local tests, fixing all failures itself before posting.
 - Commit in its shared workspace and post only:
   ```text
   @interrogator [phase-N-ready] task=<task-id> branch=<branch> base=<BASE_SHA> cmd="<verify-cmd>" exit=0
   ```
 
 ### Tier 2 — Per-Phase Context-Isolated `Interrogator` + Verification Stack (1 Run per Phase)
-Add **one** `interrogator` (`model: <roles.interrogator>`, `workspace: "inherit"`) that stays silent until **all** builders in Phase `N` post `[phase-N-ready]`, then verifies strictly against **contract + git diff + real execution proof**:
+Add **one** `podo-interrogator` (`agents/podo-interrogator/agent.md`, `model: <roles.interrogator>`, `workspace: "inherit"`, strictly read-only + verification shell with no edit tools) that stays silent until **all** builders in Phase `N` post `[phase-N-ready]`, then verifies strictly against **contract + git diff + real execution proof**:
 
 1. **Deterministic Diff & Structural Check**:
    ```bash
@@ -101,7 +105,7 @@ Add **one** `interrogator` (`model: <roles.interrogator>`, `workspace: "inherit"
 
 ### 2x `[reject]` Escalation & Arena Mode
 - **1st `[reject]`**: Responsible `builder` fixes in-place and resubmits.
-- **2nd consecutive `[reject]` (`>= gates.max_rejects_before_escalation`)**: Wake `@coordinator` to either escalate in-place via `swarm{action: "model", name: "<builder>", model: "<roles[gates.escalation_role]>"}` or switch to **Arena mode** (`roles.arena_a` vs `roles.arena_b`, both passing Tier 1 before one `interrogator` verdict).
+- **2nd consecutive `[reject]` (`>= gates.max_rejects_before_escalation`)**: Wake `@coordinator` to either escalate in-place via `swarm{action: "model", name: "<builder>|all", model: "<roles[gates.escalation_role]>"}` (Antigravity CLI v1.5.31+ directly revives stopped workers onto the new model without an extra wakeup turn) or switch to **Arena mode** (`roles.arena_a` vs `roles.arena_b`, both passing Tier 1 before one `interrogator` verdict).
 
 ---
 
@@ -110,4 +114,4 @@ Add **one** `interrogator` (`model: <roles.interrogator>`, `workspace: "inherit"
 1. Set `swarm{action: "title", title: "podo-swarm: <goal>"}` and always include the exact `open_board` string returned by `swarm` plus `[podo-dag.html](file://<artifact_dir>/podo-dag.html)`.
 2. Batch DAG updates strictly at Phase boundaries using `dag update --set-nodes ...`.
 3. Merge verified branches into the main workspace before killing finished builders (never kill `monitor` or `narrator` early).
-4. After the final Phase passes: post `[done] <summary>` (no `@mention`), run final `check --run-verify` + `verify-stack --run-tla` + `telemetry snapshot` / `telemetry report`, and report results to the user.
+4. After the final Phase passes: post `[done] <summary>` (no `@mention`), run final `check --run-verify` + `verify-stack --run-tla` + `pr-receipt --base <BASE_SHA>` + `telemetry snapshot` / `telemetry report`, and include the verification receipt when reporting results or opening a PR.
